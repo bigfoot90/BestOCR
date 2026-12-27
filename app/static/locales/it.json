@@ -33,7 +33,7 @@
     "pick": "Aggiungi alla selezione ({key}+clic)", "pick_out": "Togli dalla selezione", "pick_none": "Annulla la selezione", "picked": "{count} immagini selezionate",
     "to_download": "{name} (da scaricare)", "not_available": "{name} (non disponibile)",
     "need_descriptor": "Le descrizioni richiedono un secondo modello.", "need_decider": "Le didascalie richiedono un modello decisionale.", "need_similarity": "Il controllo delle parole richiede un altro modello.",
-    "server_missing": "Il server {server} non risponde. Se è un container, avvialo con docker compose up -d.", "not_served": "Il server {server} non ha {name}: avvialo con questo modello.",
+    "server_missing": "Il server {server} non risponde. Se è un container, avvialo con docker compose up -d: al primo avvio può dover scaricare il modello.", "not_served": "Il server {server} non ha {name}: avvialo con questo modello.",
     "download_model": "Scarica {name}", "download_model_size": "Scarica {name} ({size} GB)", "downloading": "{name}: download in corso, {percent}%.", "download_failed": "Download non riuscito: {detail}",
 
     "steps": "Passi dell'elaborazione",

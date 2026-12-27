@@ -9,7 +9,7 @@
 | GLM-OCR | vision | DMR | Docker `ai/` catalog |
 | MiniCPM-OCR 1.0 | vision | DMR | official OpenBMB GGUF |
 | PP-StructureV3 | pipeline | `structure` container, PaddlePaddle | PaddleOCR 3.8 |
-| Qwen3-VL 2B and 4B | descriptions; the 2B also captions | DMR | Docker `ai/` catalog |
+| Qwen3-VL 2B | descriptions, captions | `descriptions` container, llama.cpp | official Qwen GGUF |
 | PP-DocLayoutV4 and the other [layout models](#layout-models) | boxes | onnxruntime, inside the app | Hugging Face |
 | Jev-Vision 2B | captions, similarity | DMR | third-party GGUF |
 | MiniCPM-OCR Jev | similarity | `jev` container, llama.cpp | official OpenBMB GGUF |

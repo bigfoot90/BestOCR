@@ -84,8 +84,11 @@ async function loadConf() {
   if (first) setReading(savedReading());
   settings();
   if (S.step === "compare") drawComparison();
-  if (everyModel().some((m) => m.pull?.state === "running")) setTimeout(guard(loadConf), 2000);
+  clearTimeout(lookAgain);
+  const starting = Object.keys(HELPERS).map(helper).some((m) => !m.up && m.server !== S.conf.dmr_url); // a container that is downloading its model
+  if (starting || everyModel().some((m) => m.pull?.state === "running")) lookAgain = setTimeout(guard(loadConf), starting ? 5000 : 2000);
 }
+let lookAgain;
 /** The models that help the one that reads: setting -> their list. */
 const HELPERS = {descriptor: "descriptors", decider: "deciders", similarity: "similarities"};
 const helpers = (id) => S.conf[HELPERS[id]].map((m) => ({...m, value: id === "similarity" ? m.id : m.ref, name: m.name || t(`similarity_${m.id}`)}));

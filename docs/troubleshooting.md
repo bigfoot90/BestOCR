@@ -16,5 +16,5 @@
 
 - **Model Runner not connected**: check `curl http://localhost:12434/models`. If it answers there but not from the app, a firewall blocks the traffic from the Docker network to port 12434 of the host.
 - **PP-StructureV3 not reachable**: `docker compose logs structure`.
-- **A server that does not answer**: its address is in the notice. If it is a container, `docker compose up -d` and `docker compose logs` with its name, such as `jev`. If it is another computer, try `curl https://gpu.example.com:5000/v1/models` from this one. When it answers again, come back to the window of the app: there is no need to reload the page.
+- **A server that does not answer**: its address is in the notice. If it is a container, `docker compose up -d` and `docker compose logs` with its name, such as `jev` or `descriptions`, which at its first start downloads its model. If it is another computer, try `curl https://gpu.example.com:5000/v1/models` from this one. When it answers again, come back to the window of the app: there is no need to reload the page.
 - **Delete the documents and models of the app**: `docker compose down -v`.
