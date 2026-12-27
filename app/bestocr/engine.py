@@ -15,7 +15,7 @@ from functools import partial
 
 import httpx
 
-from . import boxes, captions, compare, config, dmr, formatting, imaging, layout, pages, recon, similarity, textfmt
+from . import boxes, captions, compare, config, content, dmr, formatting, imaging, layout, pages, recon, similarity, textfmt
 from .messages import AppError, msg
 
 log = logging.getLogger("bestocr")
@@ -50,6 +50,10 @@ CAPTION = {
                 'such as "Calcola A come prodotto di pi greco per il quadrato di r"'),
     "table": ("The element is a table.", "one or two sentences on what the table contains, with its column headings"),
 }
+# With the data of the chart in a table, small models would only contradict it.
+CAPTION_BESIDE_DATA = {**CAPTION, "chart": ("The element is a chart. Its numbers are given separately.",
+                                            "one short sentence with the kind of chart, its title and what it compares, without numbers and without "
+                                            'saying which item is the highest or the lowest, such as "Grafico a linee Vendite annuali, in euro, per negozio"')}
 RETYPED = {"chart", "signature", "stamp"}  # an image that turns out to be one of these is captioned as such
 
 
@@ -72,6 +76,10 @@ def load_all():
                 RUNS[r["id"]] = r
         except (ValueError, KeyError) as e:
             log.warning("Unreadable data in %s: %s", f, e)
+
+
+def start_queue():
+    """One thread only: the jobs are done in the order in which they are asked."""
     threading.Thread(target=_worker, daemon=True).start()
 
 
@@ -132,26 +140,41 @@ def _stop_all(doc_id):
 
 
 def start(doc_id, model, options):
-    """Queues the recognition of the confirmed boxes. A new main result stops what is still going on for the document."""
+    """Queues the recognition of a document. A new main result stops what is still going on for it.
+
+    The boxes are the confirmed ones. With mode "content" they are not needed, so the pages may still be in preparation."""
     lay = boxes.LAYOUTS[doc_id]
     if not options["comparison"]:
         _stop_all(doc_id)
     run = {"id": uuid.uuid4().hex[:12], "doc": doc_id, "model": model, "model_name": config.MODELS[model]["name"],
-           "options": {**lay["options"], **options}, "boxes": boxes.signature(lay), "layout_model": lay["model"],
+           "options": {**lay["options"], **options}, "boxes": None, "layout_model": None,
            "status": "queued", "composed": False, "phase": msg("queued"), "progress": 0, "created": time.time(),
-           "pages": boxes.for_run(lay), "metrics": {}, "error": None, "warnings": []}
-    folder = run_dir(run)
-    folder.mkdir(parents=True, exist_ok=True)
+           "pages": [], "metrics": {}, "error": None, "warnings": []}
+    run_dir(run).mkdir(parents=True, exist_ok=True)
+    if not whole(run):
+        _take_pages(run)
+    RUNS[run["id"]] = run
+    save(run)
+    _q.put(("run", run["id"], None))
+    return run
+
+
+def whole(run):
+    """Whether the pages are read whole, for their content only."""
+    return run["options"].get("mode") == "content"
+
+
+def _take_pages(run):
+    """Gives a run the pages of its document as they are now."""
+    doc_id, folder = run["doc"], run_dir(run)
+    lay = boxes.LAYOUTS[doc_id]
+    run.update(boxes=boxes.signature(lay), layout_model=lay["model"], pages=boxes.for_run(lay))
     for p in run["pages"]:
         source, target = boxes.image(doc_id, p["n"]), folder / f"page-{p['n']}.png"
         try:
             os.link(source, target)  # the same file: no space is taken
         except OSError:
             shutil.copyfile(source, target)
-    RUNS[run["id"]] = run
-    save(run)
-    _q.put(("run", run["id"], None))
-    return run
 
 
 def recheck(run, hidden):
@@ -223,7 +246,7 @@ def _run(run):
     if run["id"] in _cancel:
         run.update(status="cancelled", phase=msg("cancelled"))
     else:
-        _guarded(run, lambda: _process(run))
+        _guarded(run, lambda: (_read_pages if whole(run) else _process)(run))
     settle(run)
     if run["id"] in RUNS:
         save(run)
@@ -232,7 +255,7 @@ def _run(run):
 def settle(run):
     """No description is on its way any more."""
     for p in run.get("pages", []):
-        for b in p["blocks"]:
+        for b in p["blocks"] + p.get("figures", []):
             b.pop("desc_pending", None)
 
 
@@ -366,12 +389,137 @@ def _process(run):
     run["metrics"] = metrics(run, T, time.perf_counter() - t_start)
 
 
+def _read_pages(run):
+    """Content only: the model reads each page in one request. Then, with the Markdown already available, the pictures are described."""
+    import cv2
+    spec, opt, lay = config.MODELS[run["model"]], run["options"], boxes.LAYOUTS.get(run["doc"])
+    if not lay or lay["status"] != "done":  # stopped by the user, or failed with an error of its own
+        raise dmr.Cancelled()
+    stop = lambda: run["id"] in _cancel
+    t_start, T = time.perf_counter(), {"ocr": 0.0, "descriptions": 0.0}
+    run["status"] = "running"
+    tick = lambda phase, p: _tick(run, phase, p)
+    _take_pages(run)
+    n = len(run["pages"])
+    for p in run["pages"]:
+        content.prepare(p)
+    tick(msg("phase_prepare", model=spec["name"]), 0)
+    _make_room(run)
+    run["context"] = spec["context"]
+    if note := dmr.configure(spec):
+        run["warnings"].append(note)
+    known = {p["image"]: p for r in _others(run) if r["model"] == run["model"] for p in r["pages"] if p.get("ready") and p.get("whole_read")}
+    images = [run_dir(run) / f"page-{p['n']}.png" for p in run["pages"]]
+    told = _told_figures(run)
+    for i, page in enumerate(run["pages"]):
+        img, t = cv2.imread(str(images[i])), time.perf_counter()
+        phase, expected = msg("phase_whole", page=i + 1, pages=n), max(80, sum(len(l["text"]) for l in page["lines"]) / 2.5)  # tokens
+        tick(phase, 100 * i / n)
+        if old := known.get(page["image"]):
+            page.update({k: old[k] for k in ("markdown", "tokens", "gen_secs", "whole_read")}, reused=True)
+        elif not imaging.blank(img, [0, 0, page["w"], page["h"]]):
+            try:
+                _read_page(run, spec, img, page, stop, lambda tokens: tick(phase, 100 * (i + min(0.95, tokens / expected)) / n))
+            except dmr.Unreachable:
+                raise
+            except dmr.ModelError as e:
+                run["warnings"].append(msg("page_not_read", page=page["n"], detail=e.message))
+        T["ocr"] += time.perf_counter() - t
+        if page.get("whole_read"):
+            _check_page(run, page)
+        for f in page["figures"] if opt["descriptions"] else []:
+            f["description"] = told.get((page["image"], *f["bbox"]), "")
+            if not f["description"]:
+                f["desc_pending"] = True
+        page["ready"] = True
+        save(run)
+    run["composed"], run["metrics"] = True, _content_metrics(run, T, time.perf_counter() - t_start)
+    save(run)
+    if opt["descriptions"]:
+        try:
+            _describe_figures(run, images, T, tick, stop)
+        except dmr.Cancelled:
+            if run["id"] not in RUNS:
+                raise
+            run["warnings"].append(msg("extras_cancelled"))
+    run["metrics"] = _content_metrics(run, T, time.perf_counter() - t_start)
+
+
+def _read_page(run, spec, img, page, stop, heard):
+    r = dmr.chat({**spec, "pixels": spec["page"]["pixels"]}, img, spec["page"]["prompt"], 6000, stop, loops=dmr.endless, heard=heard)
+    page.update(markdown=content.markdown(r["text"]), tokens=r["tokens"], gen_secs=round(r["gen_secs"], 3))
+    if r["truncated"] or r["loop"]:
+        run["warnings"].append(msg("page_cut", page=page["n"]))
+    else:
+        page["whole_read"] = True  # it can be used again
+
+
+def _check_page(run, page):
+    """Compares the Markdown with the quick reading made to find the boxes, and tells of the pages with large differences, all in one warning."""
+    page["lost"], page["odd"] = (round(v, 3) for v in content.check(page))
+    if doubtful := [str(p["n"]) for p in run["pages"] if p.get("lost", 0) > 0.15 or p.get("odd", 0) > 0.25]:
+        run["warnings"] = [w for w in run["warnings"] if w["key"] != "pages_doubtful"] + [msg("pages_doubtful", pages=", ".join(doubtful))]
+
+
+def _told_figures(run):
+    """Descriptions by the same models already found for the same pictures: {(page image, *box): text}."""
+    return {(p["image"], *f["bbox"]): f["description"] for r in _others(run) if descriptor(r) is descriptor(run) and r["model"] == run["model"]
+            for p in r["pages"] for f in p.get("figures", []) if f["description"]}
+
+
+def _describe_figures(run, images, T, tick, stop):
+    """Every picture of the pages, also with a caption of its own: who has only the Markdown cannot see it. Of a chart, its data too."""
+    import cv2
+    todo = [(p, f) for p in run["pages"] for f in p["figures"] if not f["description"]]
+    if not todo:
+        return
+    t, reader, spec = time.perf_counter(), config.MODELS[run["model"]], descriptor(run)
+    if not dmr.has(spec["ref"], dmr.available()):
+        run["warnings"].append(msg("descriptions_skipped", detail=msg("model_missing", model=spec["name"])))
+        return
+    if note := dmr.configure(spec):
+        run["warnings"].append(note)
+    cur, img, failed = None, None, 0
+    for k, (p, f) in enumerate(todo):
+        tick(msg("phase_describe", item=k + 1, items=len(todo)), 100 * k / len(todo))
+        if cur != p["n"]:
+            cur, img = p["n"], cv2.imread(str(images[p["n"] - 1]))
+        crop = imaging.crop(img, f["bbox"], 12)
+        try:
+            f["description"], _, kind = _describe(spec, crop, f, stop, CAPTION_BESIDE_DATA)
+            if kind == "chart" and (table := _chart_data(reader, crop, f["numbers"], stop)):
+                f["description"] += "\n\n" + table
+        except dmr.ModelError as e:
+            log.warning("Page %s, picture %s: %s", p["n"], f["id"], e.message)
+            failed += 1
+        f.pop("desc_pending", None)
+        save(run)
+    if failed:
+        run["warnings"].append(msg("descriptions_failed", count=failed))
+    T["descriptions"] = time.perf_counter() - t
+
+
+def _chart_data(spec, crop, numbers, stop):
+    """Data of a chart as a Markdown table, "" if the model does not find them."""
+    r = dmr.chat(spec, crop, spec["prompt"]["chart"], 1500, stop) if "chart" in spec["prompt"] else None
+    return content.chart(r["text"], numbers) if r and not r["truncated"] and not r["loop"] else ""
+
+
+def _content_metrics(run, T, total):
+    done, n = [p for p in run["pages"] if p.get("ready")], max(1, len(run["pages"]))
+    tokens, gen = (sum(p.get(k) or 0 for p in done) for k in ("tokens", "gen_secs"))
+    lost = [p["lost"] for p in done if "lost" in p]
+    return {"total_s": round(total, 1), "page_s": round(total / n, 1), "ocr_page_s": round(T["ocr"] / n, 1), "times": {k: round(v, 1) for k, v in T.items()},
+            "pages": n, "tokens": tokens or None, "tok_s": round(tokens / gen, 1) if gen else None, "words": sum(len(textfmt.words(p["markdown"])) for p in done),
+            "kept": round(1 - sum(lost) / len(lost), 3) if lost else None, "described": sum(bool(f["description"]) for p in done for f in p["figures"])}
+
+
 READ = ("status", "text", "table", "secs", "tokens", "gen_secs")  # what a model gives for a box
 
 
 def _others(run):
-    """Previous results of the same document, the latest last."""
-    return sorted((r for r in RUNS.values() if r["doc"] == run["doc"] and r["id"] != run["id"]), key=lambda r: r["created"])
+    """Previous results of the same document and kind, the latest last."""
+    return sorted((r for r in RUNS.values() if r["doc"] == run["doc"] and r["id"] != run["id"] and whole(r) == whole(run)), key=lambda r: r["created"])
 
 
 def _known(run):
@@ -416,6 +564,8 @@ def _recall(page, told):
 
 def undescribed(run):
     """Pictures without the description they should have: the model failed, was not there or was stopped."""
+    if whole(run):
+        return sum(not f["description"] for p in run["pages"] for f in p.get("figures", [])) if run["options"]["descriptions"] else 0
     return sum(_no_description(p, b) is None and not b["description"] for p in run["pages"] for b in p["blocks"]) if run["options"]["descriptions"] else 0
 
 
@@ -498,7 +648,7 @@ def _recognize(spec, img, b, stop, blocks=()):
         return
     try:
         r = dmr.chat(spec, imaging.crop(img, recon.text_area(b, blocks) if key == "text" else b["bbox"], 0 if key == "text" else 8), spec["prompt"][key],
-                     4096 if key == "table" else 2048, stop, stop_loops=key != "table")
+                     4096 if key == "table" else 2048, stop, loops=None if key == "table" else dmr.looping)
     except dmr.ModelError as e:
         b.update(status="failed", notes=[e.message])
         _fallback(b)
@@ -629,11 +779,11 @@ def _no_description(page, b):
     return msg("table_transcribed") if _table_read(b) else None
 
 
-def _describe(spec, img, b, stop):
-    """Description and seconds. A generic image that turns out to be something else is described again as such."""
+def _describe(spec, img, b, stop, captions=CAPTION):
+    """Description, seconds and type. A generic image that turns out to be something else is described again as such."""
     kind, secs = b["type"], 0
     while True:
-        context, length = CAPTION[kind]
+        context, length = captions[kind]
         if kind == "table" and b.get("table"):
             context += " Use these data, already extracted:\n" + textfmt.table_md(b["table"])[:3000]
         answer = ANSWER_WITH_TYPE if kind == "image" else ANSWER
@@ -641,7 +791,7 @@ def _describe(spec, img, b, stop):
         secs += r["secs"]
         found, description = _parse(r["text"], r["truncated"])
         if kind != "image" or found not in RETYPED:
-            return description, secs
+            return description, secs, kind
         kind = found
 
 
@@ -690,7 +840,7 @@ def _describe_all(run, images, T, tick, stop):
         if cur != p["n"]:
             cur, img = p["n"], cv2.imread(str(images[p["n"] - 1]))
         try:
-            b["description"], secs = _describe(spec, imaging.crop(img, b["bbox"], 12), b, stop)
+            b["description"], secs, _ = _describe(spec, imaging.crop(img, b["bbox"], 12), b, stop)
         except dmr.ModelError as e:
             b["desc_note"], failed = e.message, failed + 1
             b.pop("desc_pending", None)

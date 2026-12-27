@@ -2,7 +2,7 @@
 import html
 import json
 
-from . import config, formatting, recon, textfmt
+from . import config, content, formatting, recon, textfmt
 from .messages import text
 
 esc = html.escape
@@ -19,6 +19,9 @@ def markdown(run, images="images/"):
 def markdown_pages(run, images="images/"):
     pages = []
     for p in run["pages"]:
+        if "markdown" in p:
+            pages.append(content.compose(p))
+            continue
         out, listed = [], False
         for b in p["blocks"]:
             t = b["text"].strip()

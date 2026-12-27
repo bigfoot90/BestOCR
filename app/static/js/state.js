@@ -3,11 +3,13 @@ import {t} from "./i18n.js";
 import {el} from "./ui.js";
 
 export const S = {
-  conf: null, doc: null, layout: null, run: null, uploading: "", step: "document", view: "formatted", page: 1, markdown: "",
+  conf: null, doc: null, layout: null, run: null, uploading: "", mode: "faithful", step: "document", view: "formatted", page: 1, markdown: "",
   hidden: new Set(), selected: null, detail: false, drawing: false, dpi: null, zoom: "auto", side: true, overlay: false, dismissed: new Set(), error: "",
   compared: null, differences: null, watching: false,
 };
 
+/** Whole pages read for their Markdown only, instead of a copy of the document made from its boxes. */
+export const contentOnly = () => S.mode === "content";
 export const active = (job) => !!job && (job.status === "queued" || job.status === "running");
 /** Options of two results that give the pictures the same descriptions. */
 export const sameDescriptions = (a, b) => a.descriptions === b.descriptions && (!a.descriptions || a.descriptor === b.descriptor);
@@ -33,5 +35,5 @@ export const groupName = (g) => t(`groups.${g.id}`);
 export const groupHidden = (g) => g.types.every((k) => S.hidden.has(k));
 export const swatch = (g) => el("i", {className: "swatch", style: `--color:${g.color}`});
 export const boxTypes = () => S.conf.groups.flatMap((g) => g.types).filter((k) => k !== "column");
-/** Every completed result knows the boxes it was made with: after a correction it is no longer up to date. */
-export const outdated = () => !!S.run && !!S.layout && S.run.boxes !== S.layout.boxes;
+/** Every completed result knows the boxes it was made with: after a correction it is no longer up to date. Whole pages only change when they are turned or cut. */
+export const outdated = () => !!S.run && !!S.layout && (contentOnly() ? S.run.pages.some((p) => p.image !== S.layout.pages[p.n - 1]?.image) : S.run.boxes !== S.layout.boxes);

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import boxes, config, dmr, engine, export, imaging, pages, render, similarity, verify
+from . import boxes, config, content, dmr, engine, export, imaging, pages, render, similarity, verify
 from .messages import msg
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -25,6 +25,7 @@ MIME = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.
 @asynccontextmanager
 async def life(_):
     engine.load_all()
+    engine.start_queue()
     yield
 
 
@@ -59,6 +60,12 @@ def get_run(i):
 def get_done(i):
     r = get_run(i)
     return r if r["status"] == "done" else fail(409, "run_not_done")
+
+
+def get_boxed(i):
+    """Completed result made from the boxes: only this can be compared with the original."""
+    r = get_done(i)
+    return fail(409, "content_only") if engine.whole(r) else r
 
 
 def get_composed(i):
@@ -101,7 +108,7 @@ def conf():
 
     def model(m):
         ref = m.get("ref")
-        return {"id": m.get("id"), "name": m["name"], "kind": m.get("kind"), "engine": m.get("engine", "dmr"), "size_gb": m.get("size_gb"),
+        return {"id": m.get("id"), "name": m["name"], "kind": m.get("kind"), "engine": m.get("engine", "dmr"), "page": bool(m.get("page")), "size_gb": m.get("size_gb"),
                 "ref": ref, "ready": not ref or dmr.has(ref, tags), "pull": dmr.pulls.get(ref)}
 
     return {"dmr": tags is not None, "dmr_url": config.DMR_URL, "locale": config.LOCALE,
@@ -284,6 +291,7 @@ class Options(BaseModel):
     descriptions: bool = True
     descriptor: str = config.DESCRIPTOR["ref"]
     comparison: bool = False  # made for the comparison: it does not replace the result on screen
+    mode: Literal["faithful", "content"] = "faithful"  # content: whole pages, only their Markdown
 
 
 class Reference(BaseModel):
@@ -292,13 +300,15 @@ class Reference(BaseModel):
 
 @app.post("/api/documents/{i}/runs")
 def process(i: str, o: Options):
-    """Reads the boxes of the document with a model."""
-    lay = get_layout(i)
-    if lay["status"] != "done":
+    """Reads the document with a model: its boxes, once they are all found, or its whole pages, as soon as they are ready."""
+    lay, whole = get_layout(i), o.mode == "content"
+    if lay["status"] != "done" and not (whole and boxes.active(lay)):
         fail(409, "layout_not_done")
-    if not any(p["blocks"] for p in lay["pages"]):
+    if not whole and not any(p["blocks"] for p in lay["pages"]):
         fail(409, "no_boxes")
     spec = config.MODELS.get(o.model) or fail(404, "model_not_found")
+    if whole and not spec.get("page"):
+        fail(422, "model_needs_boxes", model=spec["name"])
     if spec["engine"] == "dmr":
         tags = dmr.available()
         if tags is None:
@@ -312,12 +322,12 @@ def process(i: str, o: Options):
 def run(i: str):
     r = get_run(i)
     return {**_summary(r), "pages": [{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "image", "blocks", "columns")}
-                                     | {"ready": p.get("ready", True), "compare": p.get("compare")} for p in r["pages"]]}
+                                     | {"ready": p.get("ready", True), "compare": p.get("compare"), "figures": p.get("figures", [])} for p in r["pages"]]}
 
 
 @app.post("/api/runs/{i}/reference")
 def reference(i: str, ref: Reference):
-    r = get_done(i)
+    r = get_boxed(i)
     res = verify.against_reference(r["pages"], ref.text) or fail(422, "reference_empty")
     r["metrics"].update(cer=res["cer"], wer=res["wer"])
     engine.save(r)
@@ -330,7 +340,7 @@ class Check(BaseModel):
 
 @app.post("/api/runs/{i}/verify")
 def check(i: str, c: Check):
-    r = get_done(i)
+    r = get_boxed(i)
     if bad := set(c.hidden) - set(config.TYPES):
         fail(422, "unknown_type", type=sorted(bad)[0])
     engine.recheck(r, set(c.hidden))
@@ -371,7 +381,7 @@ def crop(i: str, b: str):
 def formatted(i: str, n: int):
     r = get_run(i)
     p = next((p for p in r["pages"] if p["n"] == n), None) or fail(404, "page_not_found")
-    return Response(render.page_html(p, f"/api/runs/{i}/crops/"), media_type="text/html")
+    return Response(content.page_html(p) if engine.whole(r) else render.page_html(p, f"/api/runs/{i}/crops/"), media_type="text/html")
 
 
 @app.get("/api/runs/{i}/markdown")
@@ -384,6 +394,8 @@ def md(i: str):
 def download(i: str, fmt: str):
     r = get_composed(i)
     rdir = engine.run_dir(r)
+    if engine.whole(r) and fmt not in ("markdown", "json"):
+        fail(409, "content_only")
     try:
         if fmt == "markdown":
             if any(render.needs_crop(b) for p in r["pages"] for b in p["blocks"]):

@@ -1,6 +1,6 @@
 import {dateTime, loadLocale, message, num, pct, t} from "./i18n.js";
 import {$, copy, el, getJSON, menuButton, openMenu, postJSON, request, save} from "./ui.js";
-import {S, active, currentPage, fidelity, groupHidden, groupName, groupOf, layoutURL, outdated, pageOf, pages, runURL, sameDescriptions, swatch, typeName} from "./state.js";
+import {S, active, contentOnly, currentPage, fidelity, groupHidden, groupName, groupOf, layoutURL, outdated, pageOf, pages, runURL, sameDescriptions, swatch, typeName} from "./state.js";
 import * as editor from "./editor.js";
 import {around, fillSlots, forgetPlace, mainPane, restore as restorePlace, setupStack, slotOf, slots, toPage, usePage, visiblePart} from "./stack.js";
 import {drawMinimap, drawThumb, drawView, setupMinimap} from "./minimap.js";
@@ -30,11 +30,11 @@ function notices() {
   if (S.conf && !S.conf.dmr) add(t("dmr_missing", {url: S.conf.dmr_url}));
   const layout = S.layout;
   if (layout?.error) add(message(layout.error), true);
-  if (layout && !active(layout) && layout.status !== "done") add(t("layout_incomplete"), false, [t("go_document"), () => go("document")]);
+  if (layout && !active(layout) && layout.status !== "done") add(t(contentOnly() ? "pages_incomplete" : "layout_incomplete"), false, [t("go_document"), () => go("document")]);
   for (const w of layout?.warnings || []) add(message(w));
   if (S.run && S.step !== "document" && S.step !== "boxes") {
     if (S.run.error) add(message(S.run.error), true);
-    if (outdated()) add(t("outdated"), false, [t("go_boxes"), () => go("boxes")]);
+    if (outdated()) contentOnly() ? add(t("outdated_content"), false, [t("go_document"), () => go("document")]) : add(t("outdated"), false, [t("go_boxes"), () => go("boxes")]);
     for (const w of S.run.warnings) add(message(w));
   }
   $("notices").replaceChildren(...list.filter(({text}) => !S.dismissed.has(text)).map(({text, error, action}) =>
@@ -70,15 +70,22 @@ async function loadConf() {
     S.dpi = S.conf.default_dpi;
     dpiOptions();
   }
-  const chosen = $("model").value, writer = $("descriptor").value, option = (value, m) => el("option", {value}, m.ready ? m.name : t("to_download", {name: m.name}));
-  $("model").replaceChildren(...[...new Set(S.conf.models.map((m) => m.kind))].map((kind) => el("optgroup", {label: t(`models_${kind}`)}, ...S.conf.models.filter((m) => m.kind === kind).map((m) => option(m.id, m)))));
-  $("model").value = chosen || S.conf.models[0].id;
-  $("descriptor").replaceChildren(...S.conf.descriptors.map((m) => option(m.ref, m)));
+  if (!S.conf.models.some((m) => m.page)) S.mode = "faithful";
+  const first = !$("model").value, writer = $("descriptor").value;
+  modelOptions();
+  $("descriptor").replaceChildren(...S.conf.descriptors.map((m) => modelOption(m.ref, m)));
   $("descriptor").value = writer || S.conf.descriptors[0].ref;
-  if (!chosen) setReading(JSON.parse(localStorage.getItem("reading") || "{}"));
+  if (first) setReading(savedReading());
   settings();
   if (S.step === "compare") drawComparison();
   if ([...S.conf.models, ...S.conf.descriptors, S.conf.decider].some((m) => m.pull?.state === "running")) setTimeout(guard(loadConf), 2000);
+}
+const modelOption = (value, m) => el("option", {value}, m.ready ? m.name : t("to_download", {name: m.name}));
+/** The models that can do what is wanted: not all of them can read a whole page. */
+function modelOptions() {
+  const chosen = $("model").value, models = S.conf.models.filter((m) => !contentOnly() || m.page);
+  $("model").replaceChildren(...[...new Set(models.map((m) => m.kind))].map((kind) => el("optgroup", {label: t(`models_${kind}`)}, ...models.filter((m) => m.kind === kind).map((m) => modelOption(m.id, m)))));
+  $("model").value = models.some((m) => m.id === chosen) ? chosen : models[0].id;
 }
 function pullRow(m) {
   if (m.ready || !S.conf.dmr) return [];
@@ -92,25 +99,29 @@ const sheetName = (sheet = "") => sheet in S.conf.sheets ? t(`sheets.${sheet}`) 
 const sheetValue = () => $("sheet").value === "custom" ? `${$("sheet-width").value}x${$("sheet-height").value}` : $("sheet").value;
 /** The settings of the pages can be changed in the first step, the model and the descriptions until the boxes are confirmed. Then they tell how the result was made. */
 function settings() {
-  const {decider} = S.conf, descriptor = S.conf.descriptors.find((m) => m.ref === $("descriptor").value), describe = $("descriptions").checked, first = S.step === "document" && !S.uploading, second = first || S.step === "boxes" && !S.uploading;
+  const {decider} = S.conf, descriptor = S.conf.descriptors.find((m) => m.ref === $("descriptor").value), describe = $("descriptions").checked, first = S.step === "document" && !S.uploading, second = first || S.step === "boxes" && !S.uploading, whole = contentOnly();
   $("model-status").replaceChildren(...!second ? [] : [...pullRow(currentModel()),
     ...(describe && !descriptor.ready ? [` ${t("need_descriptor")}`, ...pullRow(descriptor)] : []),
-    ...((describe || S.conf.decider_judges) && !decider.ready ? [` ${t("need_decider")}`, ...pullRow(decider)] : [])]);
+    ...(!whole && (describe || S.conf.decider_judges) && !decider.ready ? [` ${t("need_decider")}`, ...pullRow(decider)] : [])]);
   for (const id of LAYOUT_SETTINGS) { $(id).disabled = !first; $(id).closest("label").title = first ? "" : t("settings_layout_locked"); }
-  for (const id of READING_SETTINGS) { $(id).disabled = !second; $(id).closest("label").title = second ? "" : t("settings_model_locked"); }
+  for (const id of READING_SETTINGS) { $(id).disabled = !second; $(id).closest("label").title = second ? "" : t(whole ? "settings_content_locked" : "settings_model_locked"); }
+  for (const id of ["sheet", "language", "dpi"]) $(id).closest("label").hidden = whole; // they shape the copy of the document
+  $("mode").hidden = !S.conf.models.some((m) => m.page);
+  for (const e of $("mode").querySelectorAll("input")) { e.checked = e.value === S.mode; e.disabled = !!S.uploading; }
   $("model-kind").textContent = t(`model_${currentModel().kind}`);
-  for (const [id, wanted] of [["model", true], ["layout", true], ["descriptor", describe]]) $(id).closest("label").hidden = !wanted || $(id).options.length < 2;
-  $("custom-sheet").hidden = $("sheet").value !== "custom";
+  for (const [id, wanted] of [["model", true], ["layout", !whole], ["descriptor", describe]]) $(id).closest("label").hidden = !wanted || $(id).options.length < 2;
+  $("custom-sheet").hidden = whole || $("sheet").value !== "custom";
   drawStart(); drawEditBar();
 }
 function drawStart() {
   $("file").disabled = !!S.uploading;
   $("drop-area").classList.toggle("disabled", !!S.uploading);
   $("drop-title").textContent = t(S.doc ? "drop_other" : "drop_title");
-  $("drop-help").textContent = S.uploading ? t("uploading", {name: S.uploading}) : t("drop_help");
+  $("drop-help").textContent = S.uploading ? t("uploading", {name: S.uploading}) : t(contentOnly() ? "drop_help_content" : "drop_help");
   $("again").hidden = !S.doc || !!S.uploading;
   $("detect").disabled = active(S.layout);
-  $("detect-help").textContent = t("detect_help", {name: S.doc?.name || ""});
+  $("detect").textContent = t(contentOnly() ? "read_again" : "detect");
+  $("detect-help").textContent = t(contentOnly() ? "read_again_help" : "detect_help", {name: S.doc?.name || ""});
 }
 /** Above the resolution of the file nothing is gained: options stop at the first one that reaches it. */
 function dpiOptions(doc = S.doc) {
@@ -119,8 +130,10 @@ function dpiOptions(doc = S.doc) {
   $("dpi").replaceChildren(...list.map((v) => el("option", {value: v}, v)));
   $("dpi").value = list.includes(S.dpi) ? S.dpi : list.at(-1);
 }
-/** The model to read with is the choice of the user: it outlives a reload. */
-const reading = () => ({model: $("model").value, descriptions: $("descriptions").checked, descriptor: $("descriptor").value});
+/** The model to read with is the choice of the user: it outlives a reload. Each mode has its own. */
+const reading = () => ({model: $("model").value, descriptions: $("descriptions").checked, descriptor: $("descriptor").value, mode: S.mode});
+const readingKey = () => contentOnly() ? "reading:content" : "reading";
+const savedReading = () => JSON.parse(localStorage.getItem(readingKey()) || "{}");
 function setReading({model, descriptions, descriptor}) {
   for (const [id, value] of [["model", model], ["descriptor", descriptor]]) if ([...$(id).options].some((x) => x.value === value)) $(id).value = value;
   if (descriptions != null) $("descriptions").checked = descriptions;
@@ -146,9 +159,11 @@ async function restore() {
   const docs = (await getJSON("/api/documents")).filter((d) => d.layout), last = localStorage.getItem("document");
   await openDoc(docs.find((d) => d.id === last) || docs.find((d) => active(d.layout) || d.runs.some(active)) || null);
 }
-/** Result shown for a document: the one chosen in the comparison, otherwise the latest started from the boxes. */
-const mainRun = (doc) => doc.runs.find((r) => r.id === localStorage.getItem(`result:${doc.id}`))
-  || doc.runs.findLast((r) => !r.options.comparison) || doc.runs.findLast((r) => r.composed);
+/** Result shown for a document in the present mode: the one chosen in the comparison, otherwise the latest started by the user. */
+function mainRun(doc, mode = S.mode) {
+  const runs = doc.runs.filter((r) => (r.options.mode || "faithful") === mode);
+  return runs.find((r) => r.id === localStorage.getItem(`result:${doc.id}`)) || runs.findLast((r) => !r.options.comparison) || runs.findLast((r) => r.composed);
+}
 /** Shows a document at the step it has reached, or the start screen without one. */
 async function openDoc(doc) {
   editor.forget(); forgetComparison(); forgetPlace();
@@ -158,7 +173,7 @@ async function openDoc(doc) {
   if (doc) {
     localStorage.setItem("document", doc.id);
     S.layout = await getJSON(layoutURL());
-    S.step = "boxes";
+    S.step = contentOnly() ? "document" : "boxes";
     if (active(S.layout)) pollLayout();
     const main = mainRun(doc);
     if (main) { await openRun(main.id); S.step = "result"; }
@@ -192,6 +207,7 @@ async function detect(doc) {
   return postJSON(`/api/documents/${doc.id}/layout`, o);
 }
 const detectAgain = guard(async () => {
+  if (contentOnly()) return readWhole();
   if (S.layout?.pages.some((p) => editor.isEdited(p.n)) && !confirm(t("confirm_detect"))) return;
   const chosen = reading();
   await detect(S.doc);
@@ -201,6 +217,41 @@ const detectAgain = guard(async () => {
   await openDoc(doc); // the results made before stay until the new boxes are confirmed
   setReading(chosen);
   go("boxes");
+});
+/** Reads the whole pages. Those already read by the same model are not read again. */
+async function readWhole() {
+  if (!modelReady()) throw new Error(t("model_not_ready"));
+  if (S.layout.status !== "done" && !active(S.layout)) { // stopped before its end
+    Object.assign(S.layout, await detect(S.doc));
+    pollLayout();
+  }
+  const run = await postJSON(`/api/documents/${S.doc.id}/runs`, reading());
+  for (const r of S.doc.runs) if (active(r)) r.status = "cancelled"; // stopped by the server
+  S.doc.runs.push(run);
+  await openRun(run.id);
+  if (!DOCKED.matches) showPanel(false);
+  go("result");
+}
+/** Changes what is wanted from the document: its pages and boxes are the same, the results are not. What is running goes on, unless a new reading has to start. */
+const setMode = guard(async (mode) => {
+  let main;
+  if (S.doc) {
+    await editor.flush();
+    S.doc.runs = (await getJSON("/api/documents")).find((d) => d.id === S.doc.id).runs;
+    main = mainRun(S.doc, mode);
+    if (!active(main) && !main?.composed) main = null;
+    if (mode === "content" && !main && S.doc.runs.some(active) && !confirm(t("confirm_new_scan"))) { settings(); return; }
+  }
+  S.mode = mode;
+  localStorage.setItem("mode", mode);
+  $("model").value = ""; // each mode starts from the first of its models
+  modelOptions(); setReading(savedReading());
+  if (!S.doc) { draw(); return; }
+  forgetComparison();
+  Object.assign(S, {run: null, markdown: [], differences: null});
+  if (main) { await openRun(main.id); go("result"); }
+  else if (contentOnly()) { S.step = "document"; draw(); if (modelReady()) await readWhole(); }
+  else go("boxes");
 });
 /** Finds the boxes of the current page again, turned or uncut. */
 const redoPage = guard(async (turn, cut) => {
@@ -250,7 +301,7 @@ function watch() {
   }), 1500);
 }
 /** A result with the present boxes, made by the chosen model: nothing has to be read again. If some descriptions failed, confirming asks for them once more. */
-const upToDate = () => (S.doc?.runs || []).findLast((r) => r.boxes === S.layout?.boxes && r.model === $("model").value && (active(r) || r.composed && !r.undescribed) && sameDescriptions(r.options, reading()));
+const upToDate = () => (S.doc?.runs || []).findLast((r) => r.options.mode !== "content" && r.boxes === S.layout?.boxes && r.model === $("model").value && (active(r) || r.composed && !r.undescribed) && sameDescriptions(r.options, reading()));
 /** Confirms the boxes: reads them with the chosen model, or goes back to the result if it is still valid. */
 const confirmBoxes = guard(async () => {
   $("confirm").disabled = true;
@@ -275,7 +326,8 @@ const confirmBoxes = guard(async () => {
 const scan = guard(async (files) => {
   if (!files.length || S.uploading) return;
   if (files.length > 1) throw new Error(t("one_file"));
-  if ($("sheet").value === "custom" && !["sheet-width", "sheet-height"].every((id) => $(id).reportValidity())) return;
+  if (contentOnly() && !modelReady()) throw new Error(t("model_not_ready"));
+  if (!contentOnly() && $("sheet").value === "custom" && !["sheet-width", "sheet-height"].every((id) => $(id).reportValidity())) return;
   const kept = Object.fromEntries(LAYOUT_SETTINGS.map((id) => [id, $(id).value])), {dpi} = S, chosen = reading();
   if (S.doc && !await newScan()) return;
   for (const [id, value] of Object.entries(kept)) $(id).value = value;
@@ -289,7 +341,7 @@ const scan = guard(async (files) => {
     S.dpi = dpi;
     dpiOptions(doc);
     await detect(doc);
-    doc.runs = [];
+    doc.runs = contentOnly() ? [await postJSON(`/api/documents/${doc.id}/runs`, reading())] : []; // the pages are read as soon as they are ready
   } catch (e) {
     if (doc) await request(`/api/documents/${doc.id}`, {method: "DELETE"}).catch(() => {}); // without its pages it could not be opened again
     dpiOptions();
@@ -330,8 +382,8 @@ const useResult = guard(async (id) => {
 });
 
 /* ---- Steps ---- */
-const STEPS = ["document", "boxes", "result", "verify", "compare"];
-const canOpen = (step) => step === "document" || (step === "boxes" ? !!S.layout : step === "result" ? !!S.run : !!S.run?.composed);
+const steps = () => contentOnly() ? ["document", "result"] : ["document", "boxes", "result", "verify", "compare"];
+const canOpen = (step) => steps().includes(step) && (step === "document" || (step === "boxes" ? !!S.layout : step === "result" ? !!S.run : !!S.run?.composed));
 const isDone = (step) => ({document: !!S.layout, boxes: !!S.run && !outdated(), result: !!S.run?.composed && !outdated(),
   verify: !!S.run?.pages.length && S.run.pages.every((p) => p.compare) && !outdated(), compare: false})[step];
 function go(step) {
@@ -344,13 +396,13 @@ function go(step) {
 function drawSteps() {
   for (const b of $("steps").children) {
     const {step} = b.dataset, current = step === S.step, done = isDone(step);
-    b.hidden = step === "compare" && choices().length < 2; // nothing to compare with
+    b.hidden = !steps().includes(step) || step === "compare" && choices().length < 2; // nothing to compare with
     b.disabled = b.hidden || !canOpen(step);
     b.classList.toggle("done", done);
     b.setAttribute("aria-selected", current);
     b.tabIndex = current ? 0 : -1;
-    b.firstElementChild.textContent = done && !current ? "✓" : STEPS.indexOf(step) + 1;
-    b.title = b.disabled ? t(`locked_${step}`) : t(`step_${step}_help`);
+    b.firstElementChild.textContent = done && !current ? "✓" : steps().indexOf(step) + 1;
+    b.title = t(b.disabled ? contentOnly() ? "locked_boxes" : `locked_${step}` : contentOnly() && step === "result" ? "step_content_help" : `step_${step}_help`);
   }
 }
 
@@ -413,6 +465,8 @@ function draw() {
   document.body.dataset.step = step;
   for (const id of ["document-menu", "new-scan", "file-info"]) $(id).hidden = !S.doc;
   $("bottombar").hidden = $("tools").hidden = step === "document";
+  $("to-faithful").hidden = !contentOnly() || !inResult;
+  $("pane-formatted").classList.toggle("content", contentOnly());
   settings(); drawSteps(); progress(); notices(); drawFidelity();
   if (S.doc) {
     const r = S.doc.resolution, size = t("file_info", {name: S.doc.name, size: num(S.doc.size / 1048576, 2), pages: total === 1 ? t("page_one") : t("page_many", {count: total})});
@@ -497,7 +551,7 @@ let marked = 0; // page where the selected box is drawn
 /** Draws the pages where the selection was and is now. */
 const drawSelection = () => { for (const n of new Set([marked, pageOf(S.selected)?.n])) if (n && n <= S.doc.pages) drawSheet(n); };
 function drawLegend() {
-  $("legend").hidden = !pages().length;
+  $("legend").hidden = !pages().length || contentOnly();
   $("legend").replaceChildren(...drawnGroups().map(([g, n]) =>
     el("button", {ariaPressed: !groupHidden(g), title: t("legend_help"), onclick: () => toggleGroup(g)}, swatch(g), `${groupName(g)} ${n}`)));
 }
@@ -531,7 +585,7 @@ function drawMarkdown() {
   const pane = $("pane-markdown");
   fillSlots(pane, () => el("section"));
   slots(pane).forEach((e, i) => {
-    const text = S.run.composed ? `${i ? "---\n\n" : ""}${S.markdown[i]}\n` : t("page_wait");
+    const text = S.run.composed || contentOnly() && S.run.pages[i]?.ready ? `${i ? "---\n\n" : ""}${S.markdown[i]}\n` : t("page_wait");
     if (e.textContent !== text) e.textContent = text;
   });
 }
@@ -543,7 +597,7 @@ async function updateDescriptions(old) {
   for (const p of run.pages) {
     const was = pageKey(old, p.n), key = pageKey(run, p.n), box = slotOf($("pane-formatted"), p.n), before = old.pages[p.n - 1]?.blocks || [];
     if (was === key) continue;
-    if (box?.dataset.shown !== was) { if (near.has(box)) fillFormatted(box); continue; }
+    if (box?.dataset.shown !== was || contentOnly()) { if (near.has(box)) fillFormatted(box); continue; }
     const changed = p.blocks.filter((b, i) => b.description !== before[i]?.description || b.desc_pending !== before[i]?.desc_pending);
     const fresh = el("template");
     fresh.innerHTML = await (await request(`/api/runs/${run.id}/pages/${p.n}.html`)).text();
@@ -560,7 +614,7 @@ async function updateDescriptions(old) {
 }
 /* Rebuilt pages are filled when they are about to come on screen. */
 /** What a rebuilt page depends on: when it changes, the page on screen is out of date. */
-const pageKey = (run, n) => { const p = run.pages[n - 1]; return [run.id, p?.ready, run.composed, active(run), ...(p?.blocks || []).map((b) => b.description ? 1 : b.desc_pending ? 2 : 0)].join(); };
+const pageKey = (run, n) => { const p = run.pages[n - 1]; return [run.id, p?.ready, run.composed, active(run), ...[...p?.blocks || [], ...p?.figures || []].map((b) => b.description ? 1 : b.desc_pending ? 2 : 0)].join(); };
 const near = new Set();
 const sight = new IntersectionObserver((list) => {
   for (const {target, isIntersecting} of list) { near[isIntersecting ? "add" : "delete"](target); if (isIntersecting) fillFormatted(target); }
@@ -574,7 +628,7 @@ function drawFormatted() {
 const fillFormatted = guard(async (box) => {
   const n = +box.dataset.page, key = S.run && pageKey(S.run, n);
   if (S.step !== "result" || S.view !== "formatted" || box.dataset.shown === key || box.dataset.wanted === key) return;
-  if (!S.run.pages[n - 1]?.ready) { box.replaceChildren(el("p", {className: "empty"}, t(active(S.run) ? "page_wait" : "run_first"))); box.dataset.shown = key; return; }
+  if (!S.run.pages[n - 1]?.ready) { box.replaceChildren(el("p", {className: "empty"}, t(active(S.run) ? "page_wait" : contentOnly() ? "run_first_content" : "run_first"))); box.dataset.shown = key; return; }
   box.dataset.wanted = key;
   try {
     if (!await fillPage(box, S.run, n, () => box.dataset.wanted === key && S.step === "result" && S.view === "formatted" && S.run?.id === key.split(",")[0])) return;
@@ -634,8 +688,8 @@ const zoomItems = () => [["auto", "zoom_auto"], ["width", "zoom_width"], ["page"
   .concat("-", ZOOMS.map((z) => ({label: `${z}%`, checked: S.zoom === z, run: () => setZoom(z)})));
 
 /* ---- Menus ---- */
-const documentItems = () => [{label: t("delete_document"), run: removeDoc}];
-const downloadItems = () => [["docx", "DOCX"], ["doc", "DOC"], ["pdf", "PDF"], ["markdown", "Markdown"]].map(([f, label]) => ({label, run: () => downloadAs(f)}))
+const documentItems = () => [!$("mode").hidden && {label: t(contentOnly() ? "to_faithful" : "to_content"), run: () => setMode(contentOnly() ? "faithful" : "content")}, {label: t("delete_document"), run: removeDoc}];
+const downloadItems = () => [...contentOnly() ? [] : [["docx", "DOCX"], ["doc", "DOC"], ["pdf", "PDF"]], ["markdown", "Markdown"]].map(([f, label]) => ({label, run: () => downloadAs(f)}))
   .concat("-", {label: t("copy_markdown"), run: guard(() => copy(`${S.markdown.join("\n\n---\n\n")}\n`))});
 /** Pages with their value: on narrow windows it takes the place of the column with the thumbnails. */
 const pageList = () => Array.from({length: S.doc.pages}, (_, i) => {
@@ -648,7 +702,7 @@ const setView = (view) => { S.view = view; S.detail = false; draw(); };
 const moreItems = () => [
   ...(S.step === "result" ? [...VIEWS.map((v) => ({label: t(`view_${v}`), checked: S.view === v, run: () => setView(v)})), "-",
     {label: t("side"), checked: S.side, disabled: S.view === "original", run: () => { S.side = !S.side; draw(); }}] : []),
-  !$("pane-original").hidden && {label: `${t("boxes")}…`, run: () => openMenu($("more"), boxItems)},
+  !$("pane-original").hidden && !contentOnly() && {label: `${t("boxes")}…`, run: () => openMenu($("more"), boxItems)},
   ["boxes", "result"].includes(S.step) && {label: `${t("zoom")}: ${S.percent}%…`, run: () => openMenu($("more"), zoomItems)}];
 const tableText = (table) => table.map((r) => r.map((c) => c.text.replace(/\s+/g, " ")).join("\t")).join("\n");
 function blockItems(b) {
@@ -672,7 +726,7 @@ const pageItems = () => [
   {label: t("previous"), disabled: $("previous").disabled, run: () => turn(-1)}, {label: t("next"), disabled: $("next").disabled, run: () => turn(1)}, "-",
   ...(S.step === "boxes" ? [{label: t("add_box"), disabled: $("add-box").disabled, run: () => editor.setDrawing(true)}, {label: t("rotate"), disabled: $("rotate").disabled, run: rotate}, "-"] : []),
   ...zoomItems().slice(0, 3), "-",
-  currentPage() && {label: `${t("boxes")}…`, run: () => openMenu(S.menuAt, boxItems)},
+  currentPage() && !contentOnly() && {label: `${t("boxes")}…`, run: () => openMenu(S.menuAt, boxItems)},
   !$("download").hidden && {label: `${t("download")}…`, disabled: $("download").disabled, run: () => openMenu(S.menuAt, downloadItems)}];
 function contextMenu(e) {
   if (!S.doc || e.shiftKey || !getSelection().isCollapsed) return; // with selected text the browser menu is more useful
@@ -717,7 +771,9 @@ $("file").addEventListener("change", (e) => { scan([...e.target.files]).then(() 
 $("detect").addEventListener("click", detectAgain);
 $("new-scan").addEventListener("click", guard(newScan));
 for (const id of [...READING_SETTINGS, "sheet"]) $(id).addEventListener("change", settings);
-for (const id of READING_SETTINGS) $(id).addEventListener("change", () => localStorage.setItem("reading", JSON.stringify(reading())));
+for (const id of READING_SETTINGS) $(id).addEventListener("change", () => localStorage.setItem(readingKey(), JSON.stringify(reading())));
+$("mode").addEventListener("change", (e) => setMode(e.target.value));
+$("to-faithful").addEventListener("click", () => setMode("faithful"));
 $("dpi").addEventListener("change", (e) => { S.dpi = +e.target.value; });
 $("cancel").addEventListener("click", guard(async () => {
   if (active(S.layout)) await postJSON(layoutURL("/cancel"));
@@ -759,5 +815,6 @@ function corrected(n) {
 const show = (n) => { if (!visiblePart(mainPane(), n)) toPage(n); else usePage(n); };
 editor.setupEditor({changed: corrected, reshaped: drawThumb, show, select, failed: fail});
 setupComparison({guard, pullRow, use: useResult, watch, progress, differences: (map) => { S.differences = map; drawMinimap(); }});
+S.mode = localStorage.getItem("mode") === "content" ? "content" : "faithful";
 placePanel();
 guard(async () => { await loadConf(); await restore(); })();

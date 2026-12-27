@@ -31,6 +31,7 @@
   <button id="document-menu" class="icon" data-i18n-title="document_menu" hidden><svg><use href="#i-more"/></svg></button>
   <div class="end">
     <button id="fidelity" class="fidelity" hidden><span data-i18n="fidelity"></span> <b id="fidelity-value"></b></button>
+    <button id="to-faithful" data-i18n="to_faithful" data-i18n-title="mode_faithful_help" hidden></button>
     <button id="confirm" class="primary" hidden></button>
   </div>
 </header>
@@ -46,6 +47,10 @@
       <header><h2 data-i18n="settings"></h2><button id="panel-close" class="icon flat" data-i18n-title="panel_hide"><svg><use href="#i-close"/></svg></button></header>
       <p id="file-info" class="muted" hidden></p>
       <div class="settings" id="settings">
+        <div class="modes wide" id="mode" role="radiogroup" data-i18n-title="mode">
+          <label data-i18n-title="mode_faithful_help"><input type="radio" name="mode" value="faithful" checked><span data-i18n="mode_faithful"></span></label>
+          <label data-i18n-title="mode_content_help"><input type="radio" name="mode" value="content"><span data-i18n="mode_content"></span></label>
+        </div>
         <!-- A choice of models with a single entry is hidden. -->
         <label class="wide"><span id="model-kind"></span><select id="model"></select></label>
         <label class="wide"><span data-i18n="layout"></span><select id="layout"></select></label>

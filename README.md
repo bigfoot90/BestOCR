@@ -18,6 +18,8 @@ From the project folder:
 ```bash
 docker compose up -d --build
 docker model pull hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF
+# Only for the content mode:
+docker model pull hf.co/prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K
 # Only for the descriptions:
 docker model pull ai/qwen3-vl:2B-UD-Q4_K_XL
 docker model pull hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
@@ -29,9 +31,54 @@ On first use the app downloads the layout model (about 135 MB) and the `structur
 
 The app only answers to the computer it runs on. To open it from another computer on the network, copy `.env.example` to `.env`, set `BIND=0.0.0.0` and restart. The app has no password: whoever reaches the port sees every document.
 
+## The two modes
+
+The first setting says what you need from the document:
+
+| | **Fedele** (faithful) | **Contenuto** (content) |
+|---|---|---|
+| For | documents whose form matters as much as the words: contracts, forms, deeds | text for a language model, a search engine or notes |
+| The model reads | one box at a time | the whole page in one request, and decides order, headings and tables by itself |
+| Steps | the five [below](#the-steps) | Documento and Risultato: nothing to confirm |
+| Headers, footers, page numbers | kept | left out |
+| Pictures, stamps, signatures | kept as images, in their place | a description where the picture was, if you want it |
+| Charts | kept as images | a description and a table with their data |
+| Download | DOCX, DOC, PDF, Markdown | Markdown |
+
+**Passa a Fedele** (go to Faithful), at the top right of a result, opens the boxes of the same document, already found: confirm them to have the faithful version. Both results are kept: the mode in the settings goes from one to the other, and nothing already read is read again.
+
+How the content mode works:
+
+1. The pages are prepared and their boxes found as in the faithful mode, in a few seconds per page. Here the boxes only tell where the pictures are and which lines are headers and footers.
+2. Each page is sent to the model with the request published by its authors. The answer becomes Markdown: tables as Markdown tables, or HTML when they have merged cells, and formulas in LaTeX.
+3. With **Descrivi gli elementi grafici**, the model of the descriptions writes a sentence for every picture, also for those with a caption, because who has only the text cannot see them. For a chart the reading model adds a table with its data. Both are a quote (`>`) after the caption, or where the picture was.
+4. The Markdown is compared with the quick reading of PP-OCRv6 made to find the boxes. Pages with large differences are reported.
+
+The model is **Xiaomi-OCR-0**, so there is nothing to choose: of the four vision models it is the only one made for this too. The authors of the others describe pipelines with boxes, and on whole pages they lose the structure:
+
+| | Pages | Words found | Headings marked | Tables | Seconds per page |
+|---|---|---|---|---|---|
+| Xiaomi-OCR-0 | 7 | 98% | yes | rows and cells right in all | 53-156 |
+| MiniCPM-OCR 1.0 | 7 | 97% | no | right in one page of five, plain lines in the others | 69-102 |
+| GLM-OCR | 4 | 96% | no | lines without cells, partly right in one page of four | 68-110 |
+| PaddleOCR-VL 1.8 | 4 | 89%: it got stuck on the page in Polish | no | a list of cells | 64-123 |
+
+Reading a page whole is not faster than reading its boxes. With Xiaomi-OCR-0 on the same seven pages:
+
+| | Words found | Seconds per page, mean | Memory of Model Runner |
+|---|---|---|---|
+| Whole page | 98.2% | 82 | 2.5 GB |
+| Boxes | 98.4% | 73 | 2.7 GB |
+
+What you save is the work on the boxes, and the text does not depend on them. Compared with PaddleOCR-VL, the initial choice of the faithful mode, it is faster: 72 seconds against 98 on the four pages read by both. The pages were three in Italian, one in Polish and three in English from OmniDocBench, on 4 cores. Letters in small print need the page at 1.6 megapixels: at 1.0 it was about 10 seconds faster, but in Polish the words found fell from 97% to 90%.
+
+**Data of the charts**: the reading model copies the numbers printed on a chart. Where there are none it estimates them from bars and lines, and a note under the table says so. On four charts, a pie and grouped bars with printed values were exact, bars without values were 1-4% off, and a chart with two lines close to each other had several wrong values.
+
+A model of `OCR_MODELS` is offered in this mode if it has a `page` request in `app/bestocr/models.yaml`. If no model of the list has one, the choice between the two modes disappears.
+
 ## The steps
 
-Finding the boxes and reading them are two separate jobs. The bar above the document shows where you are; you can go back at any time.
+This is the faithful mode. Finding the boxes and reading them are two separate jobs. The bar above the document shows where you are; you can go back at any time.
 
 1. **Documento** (document): choose the model that reads, the one that finds the boxes, sheet size, language and DPI, then drop the file. Here you also choose whether to describe pictures, stamps and signatures, and with which model (see [Choosing the models](#choosing-the-models)).
 2. **Riquadri** (boxes): the server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them.
@@ -143,9 +190,11 @@ The descriptions come from a separate model because the vision models are made t
 
 MiniCPM-OCR was the only one right on all three, but with the request in Italian that the app uses it copied the example given in it instead of describing the photo.
 
-The vision models read one box at a time, as in the pipelines published by their authors. Reading a whole page at once was tried on a page with columns, a table, a chart and a formula: Xiaomi-OCR-0 and MiniCPM-OCR transcribed the text well, but no position, picture, stamp or signature comes back, MiniCPM-OCR returned the table as plain text and PaddleOCR-VL as a list of cells.
+In the faithful mode they read one box at a time, as in the pipelines published by their authors, because from a whole page no position, picture, stamp or signature comes back. The [content mode](#the-two-modes) reads whole pages.
 
 ## How it works
+
+In the faithful mode:
 
 1. The page is converted to an image at the chosen DPI and put on the sheet (see [Page preparation](#page-preparation)).
 2. PP-DocLayoutV4, or the layout model you chose (see [Layout models](#layout-models)), on onnxruntime, finds titles, text, tables, images, charts, formulas and stamps. If it cannot be downloaded, a less accurate fallback model included in the image is used, and the app says so.
@@ -239,13 +288,13 @@ DMR gives each model a context of 4096 tokens, too few for tables and dense page
 | PaddleOCR-VL 1.8 | 16384 | official guide |
 | MiniCPM-OCR 1.0 | 8192 | official guide |
 | GLM-OCR | 8192 | our choice |
-| Xiaomi-OCR-0 | 8192 | our choice: the guide uses 16384 with vLLM for whole pages, here crops are sent |
+| Xiaomi-OCR-0 | 8192 | our choice: enough for the largest image of a page and 6000 tokens of text. The guide uses 16384 with vLLM |
 | Qwen3-VL 2B | 8192 | our choice |
 | Jev-Vision 2B | 8192 | our choice |
 
 To change it, edit `context` in `app/bestocr/models.yaml` and rebuild the image. A larger context uses more RAM.
 
-DMR would also keep every model in memory for five minutes after its last answer. At each run the app frees those it does not need, with `POST /engines/unload`: only the model that reads the text and the one that describes the pictures stay.
+DMR would also keep every model in memory for five minutes after its last answer. At each run the app frees those it does not need, with `POST /engines/unload`: only the model that reads the text and the one that describes the pictures stay. llama.cpp would also keep the images and answers already done, up to 8 GB for each model, in case they are asked again. Here every image is new, so the app sets `--cache-ram 0`.
 
 To set it by hand, for example when using the model outside the app:
 
@@ -331,6 +380,7 @@ then run `docker compose up -d`. The container downloads the model at the first 
 
 ## Other metrics
 
+- **Text found again** (content mode): share of the lines of the quick PP-OCRv6 reading that are also in the Markdown. Below 85% the page is reported, and so is one where more than a quarter of the words are only in the Markdown.
 - **Words as in the PDF**: comparison with the text already in the PDF, if any.
 - **Generation speed**: measured by llama.cpp, without the time spent reading the image.
 - **Layout confidence**: mean of the detector scores.
@@ -374,6 +424,7 @@ It is chosen in the interface for each document: Italian (default) or Polish. It
 
 ## Known limits
 
+- In the content mode the numbers of a chart that are not printed on it are estimated, so they are close but not exact. A list with several levels can lose its indents. Tables with merged cells are written in HTML inside the Markdown, because Markdown has none.
 - Descriptions are generated and can contain errors, especially on charts and on the words of stamps: read them again.
 - Signatures are recognised with rules on the ink, because the layout models have no class for them. Signatures over text can be missed.
 - DOCX, DOC and PDF keep columns, sizes, alignment, colours and proportions, but only use fonts compatible with Arial or Times. Descriptions make the document longer, so it can take more pages than the original.

@@ -4,7 +4,7 @@ import {metricText, num, pct, t} from "./i18n.js";
 export const seconds = (v) => `${num(v)} s`;
 const count = (v) => num(v, 0);
 const METRICS = [
-  ["fidelity", pct], ["found", pct], ["layout_sim", pct], ["missing", count], ["extra", count], ["text_sim", pct], ["diffs", count], ["jev_sim", pct], ["cer", pct], ["wer", pct], ["native_f1", pct],
+  ["fidelity", pct], ["found", pct], ["kept", pct], ["layout_sim", pct], ["missing", count], ["extra", count], ["text_sim", pct], ["diffs", count], ["jev_sim", pct], ["cer", pct], ["wer", pct], ["native_f1", pct],
   ["total_s", seconds], ["page_s", seconds], ["ocr_page_s", seconds], ["descriptions_s", (v, m) => m.times?.descriptions ? seconds(m.times.descriptions) : t("na")],
   ["tok_s", (v) => v ? `${num(v)} tok/s` : t("na")], ["tokens", count], ["blocks", count], ["reused", count], ["failed", count],
   ["fallback", count], ["words", count], ["layout_conf", pct],

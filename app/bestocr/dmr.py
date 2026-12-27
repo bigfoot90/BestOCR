@@ -92,7 +92,8 @@ def configure(spec, tries=5):
     It is repeated at every run because DMR forgets the values when it restarts.
     """
     body = {"model": spec["ref"], "context-size": spec["context"],
-            "runtime-flags": ["--threads", str(config.THREADS), "--parallel", "1"]}
+            # Without a limit llama.cpp keeps up to 8 GB of past requests, in case one comes again: here every image is new.
+            "runtime-flags": ["--threads", str(config.THREADS), "--parallel", "1", "--cache-ram", "0"]}
     why = ""
     for i in range(tries):
         try:
@@ -134,6 +135,12 @@ def looping(t):
     return len(tail) >= 240 and re.search(r"(.{2,60}?)\1{9,}$", tail, re.S) is not None
 
 
+def endless(t):
+    """The same for a whole page, where empty cells, equal numbers and dotted lines are repeated for good reasons: the fragment has to fill a lot of text."""
+    m = re.search(r"(.{2,300}?)\1{4,}$", t[-1800:], re.S)
+    return m is not None and len(m[0]) >= 1500
+
+
 def data_url(spec, img):
     ok, png = cv2.imencode(".png", fit_pixels(img, *spec["pixels"]))
     if not ok:
@@ -167,8 +174,8 @@ def choose(spec, img, system, prompt, letters):
     raise ModelError("no_option_chosen")
 
 
-def chat(spec, img, prompt, max_tokens=2048, cancelled=lambda: False, stop_loops=True):
-    """Returns the text and the real measures of a request."""
+def chat(spec, img, prompt, max_tokens=2048, cancelled=lambda: False, loops=looping, heard=lambda tokens: None):
+    """Returns the text and the real measures of a request. heard: told how many tokens have arrived."""
     url = data_url(spec, img)
     body = {
         "model": spec["ref"], "temperature": 0, "max_tokens": max_tokens, "stream": True,
@@ -201,14 +208,16 @@ def chat(spec, img, prompt, max_tokens=2048, cancelled=lambda: False, stop_loops
                     if piece:
                         out.append(piece)
                         n += 1
-                if stop_loops and n and n % 40 == 0 and looping("".join(out)):
+                        if n % 20 == 0:
+                            heard(n)
+                if loops and n and n % 40 == 0 and loops("".join(out)):
                     loop = True
                     break
     except httpx.HTTPError as e:
         raise Unreachable("dmr_unreachable", detail=str(e) or type(e).__name__) from e
     text = "".join(out)
     if loop:
-        text = re.sub(r"(.{2,60}?)\1{9,}$", r"\1", text, flags=re.S)
+        text = re.sub(r"(.{2,300}?)\1{4,}$", r"\1", text, flags=re.S)
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     return {"text": text, "secs": time.perf_counter() - t0,
             "tokens": usage.get("completion_tokens") or n,

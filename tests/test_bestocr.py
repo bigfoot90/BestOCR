@@ -19,7 +19,7 @@ import pytest
 os.environ["DATA"] = tempfile.mkdtemp()
 os.environ["DMR_URL"] = "http://127.0.0.1:9"
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
-from bestocr import additions, boxes, compare, config, dmr, engine, export, formatting, imaging, layout, missing, pages, recon, render, textfmt as T  # noqa: E402
+from bestocr import additions, boxes, compare, config, content, dmr, engine, export, formatting, imaging, layout, missing, pages, recon, render, textfmt as T  # noqa: E402
 
 SAMPLE = Path(__file__).parent / "samples"
 
@@ -58,6 +58,12 @@ def test_formula_digits_joined():
 def test_looping():
     assert dmr.looping("inizio " + "abc " * 100)
     assert not dmr.looping(" ".join(str(i) for i in range(300)))
+
+
+@pytest.mark.parametrize("piece, times, loop", [("abc ", 500, True), ("Una frase che si ripete sempre uguale, fino alla fine della risposta. ", 40, True), ("<ecel>", 80, False), ("." * 60, 3, False),
+                                                ("<fcel>0,00", 60, False)])
+def test_looping_pages(piece, times, loop):
+    assert dmr.endless("Un modulo da compilare. " + piece * times) == loop
 
 
 def test_f1():
@@ -146,8 +152,9 @@ def test_signature_and_stamp():
         assert not imaging.looks_like_signature(img, box) and not imaging.looks_like_stamp(img, box)
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def client():
+    """One server for all the tests, because each start adds a thread that takes the jobs."""
     from fastapi.testclient import TestClient
     from bestocr.main import app
     with TestClient(app) as c:
@@ -438,7 +445,7 @@ def test_description_answers():
 def test_an_image_that_is_a_stamp_is_described_as_a_stamp(monkeypatch):
     answers = ["TYPE: stamp\nDESCRIPTION: COPIA CONFORME", "Timbro rosso ovale con la scritta COPIA CONFORME"]
     monkeypatch.setattr(dmr, "chat", lambda *a, **k: {"text": answers.pop(0), "secs": 1, "truncated": False})
-    assert engine._describe({}, None, B("a", "image", [0, 0, 9, 9]), None) == ("Timbro rosso ovale con la scritta COPIA CONFORME.", 2)
+    assert engine._describe({}, None, B("a", "image", [0, 0, 9, 9]), None) == ("Timbro rosso ovale con la scritta COPIA CONFORME.", 2, "stamp")
 
 
 def test_no_loader_for_captions_on_the_sheet(monkeypatch, tmp_path):
@@ -446,7 +453,7 @@ def test_no_loader_for_captions_on_the_sheet(monkeypatch, tmp_path):
     import cv2
     cv2.imwrite(str(tmp_path / "p.png"), np.full((1400, 1000, 3), 255, np.uint8))
     bl = [B("a", "image", [100, 100, 500, 400]), B("c", "caption", [200, 410, 400, 430], "Figura 1. La sede centrale"), B("b", "image", [100, 700, 500, 900])]
-    r = {"model": "glm-ocr", "options": {}, "pages": [{"n": 1, "w": 1000, "h": 1400, "dpi": 120, "columns": [], "blocks": bl}], "warnings": []}
+    r = {"id": "r", "doc": "d", "model": "glm-ocr", "options": {}, "pages": [{"n": 1, "w": 1000, "h": 1400, "dpi": 120, "columns": [], "blocks": bl}], "warnings": []}
     loaders = []
     monkeypatch.setattr(dmr, "available", lambda: set())
     monkeypatch.setattr(dmr, "has", lambda *a: True)
@@ -713,6 +720,142 @@ def test_restart_keeps_the_boxes(scanned):
     assert lay["status"] == "error" and lay["error"]["key"] == "interrupted" and len(lay["pages"]) == 1
 
 
+# ---- Content only: whole pages, no boxes ----
+
+def test_every_way_to_write_markdown():
+    md = content.markdown("```markdown\n# Titolo\n\n<fcel>A<fcel>B<nl><fcel>1<fcel>2<nl>\n\nDove \\(x^2\\) vale\n\\[a = \\frac {1}{1 2}\\]\nfine\n```")
+    assert md == "# Titolo\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nDove $x^2$ vale\n\n$$\na = \\frac {1}{12}\n$$\n\nfine"
+    assert "<table>" in content.markdown("<fcel>A<lcel><nl><fcel>1<fcel>2<nl>")  # Markdown has no merged cells
+    assert content.markdown("costa $5 oppure $10") == "costa $5 oppure $10"
+    assert content.markdown("- Libri\n\no Narrativa\n\noggi o Domani") == "- Libri\n\n  - Narrativa\n\noggi o Domani"
+
+
+@pytest.mark.parametrize("answer", ["Characteristic | Ordini & gen | 42.0 & mar | 48", "| | Ordini |\n|---|---|\n| gen | 42 |\n| mar | 48 |",
+                                    "<otsl><ecel><fcel>Ordini<nl><fcel>gen<fcel>42<nl><fcel>mar<fcel>48<nl></otsl>"])
+def test_data_of_a_chart(answer):
+    table = "|  | Ordini |\n| --- | --- |\n| gen | 42 |\n| mar | 48 |"
+    assert content.chart(answer, ["100", "42", "48"]) == table  # printed on the chart
+    assert content.chart(answer, ["100", "50", "0"]) == table + "\n\nValori stimati dal disegno: sul grafico non sono scritti."
+
+
+def test_a_chart_without_data():
+    assert content.chart("Non ci sono dati.") == content.chart("0.86 | 0.6 | 0.56") == ""
+
+
+def _written(figure, description="Un gatto.", **more):
+    """Two columns of text with a picture, and the caption below it."""
+    line = lambda text, x, y: {"text": text, "bbox": [x, y, x + 300, y + 20], "score": 0.99}
+    lines = [line("Relazione annuale", 100, 50), line("I consumi sono scesi del dodici per cento.", 100, 100), line("Le verifiche proseguono.", 500, 100),
+             line("Figura 1. La mascotte", 100, 520), line("Prospettive per il futuro", 100, 700)]
+    text = "# Relazione annuale\n\nI consumi sono scesi del dodici per cento.\n\nLe verifiche proseguono.\n\nFigura 1. La mascotte\n\n## Prospettive per il futuro"
+    return {"n": 1, "w": 900, "h": 1200, "markdown": text, "lines": lines, "captions": [[100, 515, 400, 545]], "formulas": [],
+            "figures": [{"id": "a", "type": "image", "bbox": figure, "description": description, **more}]}
+
+
+@pytest.mark.parametrize("figure, before", [([100, 200, 400, 510], "Figura 1. La mascotte"), ([500, 200, 800, 510], "Le verifiche proseguono."),
+                                            ([100, 760, 400, 900], "## Prospettive per il futuro"), ([100, 5, 400, 40], None)])
+def test_descriptions_go_where_the_pictures_are(figure, before):
+    parts = content.compose(_written(figure)).split("\n\n")
+    assert len(parts) == 6 and parts[(parts.index(before) if before else -1) + 1] == "> Un gatto."
+
+
+def test_a_stamp_after_a_formula():
+    page = _written([100, 640, 400, 690], "Timbro rosso.")
+    page["formulas"] = [[600, 600, 800, 630]]
+    page["markdown"] = page["markdown"].replace("\n\n##", "\n\n$$\nC = \\sum k_i\n$$\n\n##")
+    assert "$$\n\n> Timbro rosso.\n\n## Prospettive" in content.compose(page)
+    page["formulas"] = []  # it is elsewhere
+    assert "> Timbro rosso.\n\n$$" in content.compose(page)
+
+
+def test_a_description_with_data_is_one_quote():
+    md = content.compose(_written([100, 200, 400, 510], "Grafico a barre.\n\n| | kWh |\n| --- | --- |\n| Primo | 12 |"))
+    assert "\n\n> Grafico a barre.\n>\n> | | kWh |\n> | --- | --- |\n> | Primo | 12 |\n\n" in md
+    assert re.search(r"<blockquote>.*<table>.*Primo.*</table>.*</blockquote>", content.page_html(_written([100, 200, 400, 510], "Barre.\n\n| | kWh |\n| --- | --- |\n| Primo | 12 |")), re.S)
+    waiting = _written([100, 200, 400, 510], "", desc_pending=True)
+    assert "in arrivo" in content.compose(waiting) and content.page_html(waiting).count("spinner") == 1
+
+
+def test_written_page_is_safe_html():
+    page = {"markdown": "<script>x()</script> *forte* costa $5 e $10\n\n$$\na < b\n$$\n\nvale $x^2$\n\n<table><tr><td onclick=\"x()\" colspan=\"2\">A</td></tr><tr><td>1</td><td>2</td></tr></table>\n\n[qui](javascript:x())"}
+    h = content.page_html(page)
+    assert "<script" not in h and "onclick" not in h and 'href="javascript' not in h
+    assert "<em>forte</em>" in h and '<div class="tex display">a &lt; b</div>' in h and '<span class="tex">x^2</span>' in h and 'colspan="2"' in h and "costa $5 e $10" in h
+
+
+def test_large_differences_with_the_quick_reading():
+    page = _written([100, 200, 400, 510])
+    assert content.check(page) == (0, 0)
+    page["markdown"] = page["markdown"].replace("I consumi sono scesi del dodici per cento.", "")
+    lost, odd = content.check(page)
+    assert 0.2 < lost < 0.5 and odd == 0
+    page["markdown"] += "\n\nQualcosa che nella pagina manca completamente, inventato oggi."
+    assert content.check(page)[1] > 0.25
+
+
+def test_whole_pages_are_read_in_one_request(scanned):
+    client, doc, _, asked = scanned
+    run = _read(client, doc, mode="content", model="xiaomi-ocr-0")
+    page, spec = run["pages"][0], engine.config.MODELS["xiaomi-ocr-0"]
+    assert run["status"] == "done" and run["composed"] and asked[0] == (spec["name"], spec["page"]["prompt"]) and len(asked) == 3
+    assert page["markdown"] == "testo" and [f["description"] for f in page["figures"]] == ["Una sede."] * 2 and not page["blocks"]
+    written = "> Una sede.\n\ntesto\n\n> Una sede."  # the first picture is above the text
+    assert client.get(f"/api/runs/{run['id']}/markdown").json() == [written]
+    got = client.get(f"/api/runs/{run['id']}/download/markdown")
+    assert got.text == written + "\n" and got.headers["content-type"].startswith("text/markdown")
+    assert "Una sede." in client.get(f"/api/runs/{run['id']}/pages/1.html").text
+    for r in (client.get(f"/api/runs/{run['id']}/download/docx"), client.post(f"/api/runs/{run['id']}/verify", json={}), client.post(f"/api/runs/{run['id']}/reference", json={"text": "a"})):
+        assert r.status_code == 409 and r.json()["detail"]["key"] == "content_only"
+    asked.clear()
+    again = _read(client, doc, mode="content", model="xiaomi-ocr-0", descriptions=False)
+    assert not asked and again["pages"][0]["markdown"] == "testo"  # already read
+    assert not any(f["description"] for f in again["pages"][0]["figures"])
+    assert client.get(f"/api/runs/{again['id']}/markdown").json() == ["testo"]
+    boxed = _read(client, doc, model="xiaomi-ocr-0")
+    assert boxed["pages"][0]["blocks"] and boxed["metrics"]["fidelity"] and len(asked) == 3  # the two modes do not share results
+
+
+def test_only_some_models_read_whole_pages(scanned):
+    client, doc, *_ = scanned
+    can = {m["id"] for m in client.get("/api/config").json()["models"] if m["page"]}
+    assert can == {k for k, m in engine.config.MODELS.items() if "page" in m} and "pp-structurev3" not in can and "xiaomi-ocr-0" in can
+    r = client.post(f"/api/documents/{doc}/runs", json={"model": "pp-structurev3", "mode": "content"})
+    assert r.status_code == 422 and r.json()["detail"]["key"] == "model_needs_boxes"
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_reading_can_be_asked_before_the_pages_are_ready(monkeypatch, scanned, stopped):
+    client, doc, url, _ = scanned
+    prepare = boxes.pages.prepare
+    monkeypatch.setattr(boxes.pages, "prepare", lambda *a, **k: time.sleep(0.5) or prepare(*a, **k))
+    client.post(url, json={"dpi": 100})
+    ask = lambda mode: client.post(f"/api/documents/{doc}/runs", json={"model": "xiaomi-ocr-0", "mode": mode})
+    assert ask("faithful").status_code == 409  # its boxes have to be confirmed first
+    run = ask("content").json()
+    if stopped:
+        client.post(f"{url}/cancel")
+    end = _finished(lambda: client.get(f"/api/runs/{run['id']}").json())
+    assert end["status"] == ("cancelled" if stopped else "done") and len(end["pages"]) == (0 if stopped else 1)
+
+
+def test_doubtful_pages_are_reported(monkeypatch, scanned):
+    client, doc, *_ = scanned
+    answer = {"text": "Un lungo discorso che non esiste nel documento originale.", "secs": 1, "tokens": 9, "gen_secs": 1, "truncated": False, "loop": False}
+    monkeypatch.setattr(dmr, "chat", lambda *a, **k: answer)
+    assert _read(client, doc, mode="content", model="xiaomi-ocr-0", descriptions=False)["warnings"] == [{"key": "pages_doubtful", "args": {"pages": "1"}}]
+
+
+def test_a_page_that_fails_does_not_stop_the_others(monkeypatch, scanned):
+    client, doc, *_ = scanned
+
+    def broken(*a, **k):
+        raise dmr.ModelError("dmr_status", status=500, detail="")
+
+    monkeypatch.setattr(dmr, "chat", broken)
+    run = _read(client, doc, mode="content", model="xiaomi-ocr-0", descriptions=False)
+    assert run["status"] == "done" and [w["key"] for w in run["warnings"]] == ["page_not_read"] and run["pages"][0]["markdown"] == ""
+
+
 def test_structure_reads_the_confirmed_boxes(monkeypatch, tmp_path):
     sent = {}
 
@@ -873,8 +1016,11 @@ def test_the_place_of_the_added_words_in_the_rebuilt_page(tmp_path):
     assert len(spots) == 1 and spots[0][0] > pos["a"][0] + 50 and abs(spots[0][1] - pos["a"][1]) < 40
 
 
-def test_charts_stay_pictures(tmp_path):
-    assert all("chart" not in m.get("prompt", {}) for m in config.MODELS.values())
+def test_charts_stay_pictures(monkeypatch, tmp_path):
+    read = B("c", "chart", [100, 100, 500, 400], status="")
+    monkeypatch.setattr(dmr, "chat", lambda *a, **k: pytest.fail("a chart must not be read"))
+    engine._recognize(config.MODELS["xiaomi-ocr-0"], None, read, None)  # it has a request for charts, used only for the content
+    assert read["status"] == "ok" and not read["table"]
     cells = [[{"text": "Primo", "rs": 1, "cs": 1, "head": True, "x": 0}, {"text": "18000", "rs": 1, "cs": 1, "head": True, "x": 1}]]
     cv2.imwrite(str(tmp_path / "page-1.png"), np.full((1000, 800, 3), 255, np.uint8))
     page = {"n": 1, "w": 800, "h": 1000, "dpi": 150, "blocks": [B("a", "chart", [100, 100, 500, 400], table=cells)]}  # read by an older version

@@ -5,7 +5,10 @@
 # engine     dmr       -> Docker Model Runner (llama.cpp, GGUF files); the app crops the regions
 #            structure -> separate Python service with PaddlePaddle (whole page)
 # ref        model reference to pull
-# prompt     official text for each region type; charts have none, because the numbers a model takes from the bars are not in the original
+# prompt     official text for each region type. chart: the data of a chart as a table, asked only when the pages are read whole for their
+#            content, because the numbers a model takes from the bars are not in the original
+# page       for the models that can read a whole page in reading order, tables included: official text and number of pixels of the page.
+#            Only these can be chosen when just the content is wanted
 # context    context tokens requested from DMR (its default value is lower)
 # pixels     minimum and maximum number of pixels of the crop sent to the model
 models:
@@ -40,6 +43,13 @@ models:
       table: "Parse the table in the image into OTSL."
       formula: "Identify the formula in the image and represent it using LATEX format."
       stamp: "Extract the text in the image."
+      chart: "Extract the data of the chart as a table with a row for each category and a column for each series."
+    page:
+      pixels: [65536, 1600000]
+      prompt: >-
+        Extract all information from the main body of the document image and represent it in markdown format, ignoring headers and footers.
+        Tables should be expressed in OTSL format, formulas in the document should be represented using LATEX format, and the parsing should
+        be organized according to the reading order.
   - id: glm-ocr
     name: GLM-OCR
     kind: vision
