@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BestOCR</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="katex/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- Texts come from locales/<language>.json through data-i18n and data-i18n-title. -->
+<svg hidden>
+  <symbol id="i-panel" viewBox="0 0 16 16"><path d="M2 3h12v10H2zM6 3v10"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path d="M8 3.2v.1M8 8v.1M8 12.7v.1" stroke-width="2.4"/></symbol>
+  <symbol id="i-new" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-side" viewBox="0 0 16 16"><path d="M2 3h5v10H2zM9 3h5v10H9z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2v8.5M4.7 7.5 8 10.8l3.3-3.3M2.5 13.5h11"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+</svg>
+
+<header class="topbar">
+  <img class="logo" src="icon.svg" alt=""><strong class="brand">BestOCR</strong>
+  <button id="new-scan" data-i18n-title="new_scan_help" hidden><svg><use href="#i-new"/></svg><span data-i18n="new_scan"></span></button>
+  <button id="document-menu" class="icon" data-i18n-title="document_menu" hidden><svg><use href="#i-more"/></svg></button>
+</header>
+
+<div id="progress" class="progress" hidden>
+  <span id="phase"></span><progress id="bar" max="100" value="0"></progress><button id="cancel" class="flat" data-i18n="cancel"></button>
+</div>
+<div id="notices" role="status" aria-live="polite"></div>
+
+<main class="workspace">
+  <aside id="panel" data-i18n-title="panel">
+    <section>
+      <header><h2 data-i18n="settings"></h2><button id="panel-close" class="icon flat" data-i18n-title="panel_hide"><svg><use href="#i-close"/></svg></button></header>
+      <p id="file-info" class="muted" hidden></p>
+      <div class="settings" id="settings">
+        <label class="wide"><span data-i18n="model"></span><select id="model"></select></label>
+        <label class="wide"><span data-i18n="layout"></span><select id="layout"></select></label>
+        <label><span data-i18n="language"></span><select id="language"></select></label>
+        <label><span data-i18n="dpi"></span><select id="dpi"></select></label>
+        <label class="check wide"><input type="checkbox" id="descriptions" checked><span data-i18n="descriptions"></span></label>
+      </div>
+      <p id="model-status" class="muted"></p>
+    </section>
+    <section id="metrics-box" hidden>
+      <h2 data-i18n="metrics"></h2>
+      <p id="metrics-of" class="muted"></p>
+      <dl id="metrics" class="metrics"></dl>
+    </section>
+  </aside>
+  <div id="backdrop"></div>
+
+  <section id="stage" class="stage">
+    <div class="toolbar" id="toolbar" hidden>
+      <div role="tablist" class="tabs" id="tabs" data-i18n-title="tabs">
+        <button role="tab" data-tab="original" data-i18n="tab_original"></button>
+        <button role="tab" data-tab="formatted" data-i18n="tab_formatted"></button>
+        <button role="tab" data-tab="markdown" data-i18n="tab_markdown"></button>
+        <button role="tab" data-tab="verify" data-i18n="tab_verify"></button>
+        <button role="tab" data-tab="compare" data-i18n="tab_compare"></button>
+      </div>
+      <div class="tools">
+        <div class="group" id="pager">
+          <button id="previous" class="icon" data-i18n-title="previous">‹</button><span id="page-number"></span><button id="next" class="icon" data-i18n-title="next">›</button>
+        </div>
+        <div class="group extra" id="zoom-group">
+          <button id="zoom-out" class="icon" data-i18n-title="zoom_out">−</button><button id="zoom" data-i18n-title="zoom"></button><button id="zoom-in" class="icon" data-i18n-title="zoom_in">+</button>
+        </div>
+        <button id="side" class="icon extra" data-i18n-title="side" aria-pressed="true"><svg><use href="#i-side"/></svg></button>
+        <button id="download" data-i18n-title="download"><svg><use href="#i-download"/></svg><span data-i18n="download"></span></button>
+        <button id="more" class="icon" data-i18n-title="more"><svg><use href="#i-more"/></svg></button>
+      </div>
+    </div>
+    <div class="panes" id="panes">
+      <div id="pane-start" class="pane start" hidden><label id="drop-area">
+        <input type="file" id="file" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf">
+        <b data-i18n="drop_title"></b><span id="drop-help"></span></label></div>
+      <div id="pane-original" class="pane" hidden><div class="sheet"><img id="image" data-i18n-title="original_alt" alt=""><svg id="boxes-layer"></svg></div></div>
+      <pre id="pane-markdown" class="pane" hidden></pre>
+      <div id="pane-formatted" class="pane" hidden><article class="sheet page" id="page"></article></div>
+      <div id="pane-verify" class="pane" hidden></div>
+      <div id="pane-compare" class="pane" hidden><div id="compare-models"></div><div id="compare-metrics"></div><div id="compare-pages"></div></div>
+      <aside id="detail" hidden></aside>
+    </div>
+  </section>
+</main>
+<footer class="bottombar" id="bottombar" hidden>
+  <button id="panel-toggle" data-i18n-title="panel_toggle" aria-controls="panel"><svg><use href="#i-panel"/></svg><span data-i18n="settings"></span></button>
+  <div id="legend" class="legend" hidden></div>
+</footer>
+<div id="drop" class="drop" data-i18n="drop_release" hidden></div>
+<script src="katex/katex.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

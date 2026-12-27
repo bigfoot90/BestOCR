@@ -1,0 +1,36 @@
+name: bestocr
+
+services:
+  app:
+    build: ./app
+    image: bestocr-app
+    restart: unless-stopped
+    ports:
+      # This computer only. For the local network: BIND=0.0.0.0 (the app has no password).
+      - "${BIND:-127.0.0.1}:${PORT:-8080}:8000"
+    environment:
+      DMR_URL: ${DMR_URL:-http://model-runner.docker.internal:12434}
+      THREADS: ${THREADS:-4}
+      LAYOUT: ${LAYOUT:-v4}
+      DESCRIPTOR_MODEL: ${DESCRIPTOR_MODEL:-}
+      DECISION_MODEL: ${DECISION_MODEL:-}
+      SIMILARITY_METHOD: ${SIMILARITY_METHOD:-ocr}
+    extra_hosts:
+      # With Docker Engine on Linux, DMR listens on port 12434 of the host.
+      - "model-runner.docker.internal:host-gateway"
+    volumes:
+      - data:/data
+
+  structure:
+    build: ./structure
+    image: bestocr-structure
+    restart: unless-stopped
+    environment:
+      THREADS: ${THREADS:-4}
+      FORMULA_MODEL: ${FORMULA_MODEL:-PP-FormulaNet_plus-S}
+    volumes:
+      - paddlex:/home/bestocr/.paddlex
+
+volumes:
+  data:
+  paddlex:

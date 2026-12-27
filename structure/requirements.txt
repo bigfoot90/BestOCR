@@ -1,0 +1,8 @@
+# With 3.3.1 oneDNN crashes on this pipeline: 3.2.x is the series given by the CPU guide.
+paddlepaddle==3.2.2
+paddleocr[doc-parser]==3.8.0
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+python-multipart>=0.0.18
+# PaddleX 3.8.0 uses Tokenizer.from_buffer, removed in tokenizers 1.0.
+tokenizers>=0.22,<1

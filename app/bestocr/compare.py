@@ -1,0 +1,258 @@
+"""Comparison between the rebuilt page and the deskewed original, both cropped to the boxes.
+
+The two images go through the same reader (PP-OCRv6): what counts is the difference between the readings, not the text.
+Descriptions, extracted data and transcriptions added by the app are left out of the compared page.
+"""
+import copy
+import ctypes
+import re
+
+import cv2
+import numpy as np
+import pypdfium2 as pdfium
+import pypdfium2.raw as raw
+from rapidfuzz.distance import Levenshtein
+
+from . import config, export, imaging, layout, recon, similarity, verify
+
+NOT_READ = config.VISUAL | {"formula"}  # crops identical to the original, or content PP-OCR cannot read
+BULLETS = re.compile("[•◦∘⚬∙▪▫■□●○。·]")  # PP-OCRv6 often misses or confuses bullet symbols, so they are left out of the comparison
+RED, BLUE = (40, 40, 220), (200, 90, 20)
+
+
+def strip(page):
+    """Copy of the page without the content added by the app."""
+    p = {**page, "blocks": copy.deepcopy(page["blocks"])}
+    for b in p["blocks"]:
+        b["description"] = ""
+        if b["type"] in config.VISUAL:
+            b["text"], b["table"] = "", None
+    return p
+
+
+def render(page, rdir):
+    """Page as in the downloadable PDF. Returns the image and the block positions {id: (x, y)}, in pixels of the original."""
+    pdf = pdfium.PdfDocument(export.office(export.docx({"pages": [page]}, rdir, bookmarks=True), "pdf"))
+    try:
+        sheets, tops, s = [], [], None
+        for sheet in pdf:
+            s = page["w"] / sheet.get_width()
+            tops.append(sum(i.shape[0] for i in sheets))
+            sheets.append(sheet.render(scale=s, rev_byteorder=False).to_numpy()[:, :, :3].copy())
+        pos = {}
+        for b in page["blocks"]:
+            d = raw.FPDF_GetNamedDestByName(pdf.raw, b["id"].encode())
+            if not d:
+                continue
+            i = raw.FPDFDest_GetDestPageIndex(pdf.raw, d)
+            has, v = [ctypes.c_int() for _ in range(3)], [ctypes.c_float() for _ in range(3)]
+            if i >= 0 and raw.FPDFDest_GetLocationInPage(d, *has, *v):
+                pos[b["id"]] = (v[0].value * s, tops[i] + (pdf[i].get_height() - v[1].value) * s)
+        width = max(i.shape[1] for i in sheets)
+        sheets = [cv2.copyMakeBorder(i, 0, 0, 0, width - i.shape[1], cv2.BORDER_CONSTANT, value=(255,) * 3) for i in sheets]
+        return np.vstack(sheets), pos
+    finally:
+        pdf.close()
+
+
+def mask(img, blocks, pad):
+    """Everything outside the boxes becomes white."""
+    out = np.full_like(img, 255)
+    for b in blocks:
+        x1, y1, x2, y2 = (int(v) for v in b["bbox"])
+        a = np.s_[max(0, y1 - pad):y2 + pad, max(0, x1 - pad):x2 + pad]
+        out[a] = img[a]
+    return out
+
+
+def unmerge(img, lines, boxes):
+    """Reads again, one box at a time, the lines that the OCR has joined across two columns."""
+    out = []
+    for l in lines:
+        x1, y1, x2, y2 = l["bbox"]
+        hit = sorted((b for b in boxes.values() if _shared(l["bbox"], b) > 0.15 * (x2 - x1) * (y2 - y1)), key=lambda b: b[0])
+        apart = all(b[0] - a[0] > 0.5 * (a[2] - a[0]) and b[0] > a[2] - 0.2 * (a[2] - a[0]) for a, b in zip(hit, hit[1:]))
+        if len(hit) < 2 or not apart:
+            out.append(l)
+            continue
+        cuts = [x1 - 4] + [(a[2] + b[0]) / 2 for a, b in zip(hit, hit[1:])] + [x2 + 4]
+        top, parts = max(0, int(y1) - 4), []
+        for a, b in zip(cuts, cuts[1:]):
+            left = max(0, int(a))
+            part = cv2.copyMakeBorder(img[top:int(y2) + 4, left:int(b)], 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=(255,) * 3)
+            parts += [{**p, "bbox": [p["bbox"][0] + left - 20, p["bbox"][1] + top - 20, p["bbox"][2] + left - 20, p["bbox"][3] + top - 20]}
+                      for p in layout.ocr_lines(part)]
+        out += parts or [l]
+    return out
+
+
+def assign(lines, blocks, boxes):
+    """Assigns each line to a box: {id: lines}. Lines outside every box are ignored."""
+    out = {b["id"]: [] for b in blocks}
+    for l in lines:
+        x1, y1, x2, y2 = l["bbox"]
+        best = max(boxes, default=None, key=lambda i: _shared(l["bbox"], boxes[i]))
+        if best and _shared(l["bbox"], boxes[best]) > 0.4 * (x2 - x1) * (y2 - y1):
+            out[best].append(l)
+    return out
+
+
+def _shared(a, b):
+    return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def rendered_boxes(blocks, pos, shape):
+    """Boxes in the rebuilt page: from the start of the block to the next one in the same column."""
+    out = {}
+    for b in blocks:
+        if b["id"] not in pos:
+            continue
+        x, y = pos[b["id"]]
+        w = b["bbox"][2] - b["bbox"][0]
+        # Centred or indented text starts after the edge: the sides stay wide, the column limits them.
+        x1, x2 = min(x, b["bbox"][0]) - 0.02 * shape[1], max(x, b["bbox"][0]) + w + 0.02 * shape[1]
+        below = [pos[o["id"]][1] for o in blocks if o["id"] in pos and pos[o["id"]][1] > y + 4
+                 and min(x2, max(pos[o["id"]][0], o["bbox"][0]) + o["bbox"][2] - o["bbox"][0]) - max(x1, pos[o["id"]][0]) > 0.1 * w]
+        out[b["id"]] = [x1, y - 6, x2, min(below, default=shape[0]) - 4]
+    return out
+
+
+def words(lines):
+    """Words in reading order, each with its approximate box."""
+    out, glue = [], False
+    for row in recon.visual_rows(lines):
+        for l in sorted(row, key=lambda l: l["bbox"][0]):
+            text = l["text"].replace("’", "'").replace("‘", "'").replace("–", "-").replace("—", "-")
+            text = BULLETS.sub(" ", text)
+            x1, y1, x2, y2 = l["bbox"]
+            step = (x2 - x1) / max(1, len(text))
+            for m in re.finditer(r"\S+", text):
+                box = [round(v) for v in (x1 + m.start() * step, y1, x1 + m.end() * step, y2)]
+                if glue and m.group()[0].islower():  # word hyphenated at the end of the line
+                    out[-1] = {"t": out[-1]["t"][:-1] + m.group(), "boxes": out[-1]["boxes"] + [box]}
+                else:
+                    out.append({"t": m.group(), "boxes": [box]})
+                glue = False
+            glue = len(text) > 2 and text[-1] == "-" and text[-2].isalpha()
+    return out
+
+
+def diff(a, b, table=False):
+    """Character distance and differing words between the two readings of a box."""
+    ta, tb = [w["t"] for w in a], [w["t"] for w in b]
+    dist = Levenshtein.distance(" ".join(ta), " ".join(tb))
+    if table and dist:  # cells with several lines may be read in a different order
+        ra, rb = ta[:], tb[:]
+        for t in ta:
+            if t in rb:
+                ra.remove(t)
+                rb.remove(t)
+        if (d := max(sum(map(len, ra)), sum(map(len, rb)))) < dist:
+            dist, a, b = d, [w for w in a if w["t"] in ra], [w for w in b if w["t"] in rb]
+            ta, tb = [w["t"] for w in a], [w["t"] for w in b]
+    out = []
+    for op in Levenshtein.opcodes(ta, tb):
+        if op.tag == "equal":
+            continue
+        part = [a[op.src_start:op.src_end], b[op.dest_start:op.dest_end]]
+        if out and out[-1]["end"] == (op.src_start, op.dest_start):
+            part = [out[-1]["part"][i] + part[i] for i in (0, 1)]
+            out.pop()
+        out.append({"part": part, "end": (op.src_end, op.dest_end)})
+    return dist, [{"orig": " ".join(w["t"] for w in o["part"][0]), "res": " ".join(w["t"] for w in o["part"][1]),
+                   "a": [x for w in o["part"][0] for x in w["boxes"]], "b": [x for w in o["part"][1] for x in w["boxes"]]} for o in out]
+
+
+def layout_similarity(a, b):
+    """F1 of the inked areas on a grid of about 2.5 mm, with a tolerance of one cell."""
+    h, w = max(a.shape[0], b.shape[0]), a.shape[1]
+    cell = max(4, w / 80)
+    size = (80, max(1, int(np.ceil(h / cell))))
+
+    def grid(m):
+        full = np.zeros((h, w), np.float32)
+        full[:m.shape[0], :min(w, m.shape[1])] = m[:, :w]
+        return cv2.resize(full, size, interpolation=cv2.INTER_AREA) > 0.01
+
+    ga, gb = grid(a), grid(b)
+    if not ga.any() and not gb.any():
+        return None
+    near = lambda g: cv2.dilate(g.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    p, r = (gb & near(ga)).sum() / max(1, gb.sum()), (ga & near(gb)).sum() / max(1, ga.sum())
+    return round(float(2 * p * r / (p + r)), 4) if p + r else 0.0
+
+
+def _mark(img, boxes):
+    out = img.copy()
+    for x1, y1, x2, y2 in boxes:
+        a = out[max(0, y1 - 3):y2 + 3, max(0, x1 - 3):x2 + 3]
+        a[:] = cv2.addWeighted(a, 0.65, np.full_like(a, (90, 200, 255)), 0.35, 0)
+        cv2.rectangle(out, (x1 - 3, y1 - 3), (x2 + 3, y2 + 3), RED, 2)
+    return out
+
+
+def compare_page(page, rdir, hidden=(), judge=None):
+    """Compares a page, saves the images and returns the measures. judge: opinion of the decision model on the boxes."""
+    p = strip(page)
+    shown = [b for b in p["blocks"] if b["type"] not in hidden]
+    if not shown:
+        return None
+    img = cv2.imread(str(rdir / f"page-{page['n']}.png"))
+    pad = max(3, page["w"] // 300)
+    orig = mask(img, shown, pad)
+    # The reading made at the start still holds: only which lines fall in the chosen boxes changes.
+    lines = page.get("lines") or layout.ocr_lines(orig)
+    made, pos = render(p, rdir)  # whole page first, then hide: removing blocks earlier would move the others
+    boxes = rendered_boxes(p["blocks"], pos, made.shape)
+    for b in p["blocks"]:
+        if b["type"] in hidden:
+            x, y, x2, y2 = (max(0, int(v)) for v in boxes.pop(b["id"], (0, 0, 0, 0)))
+            made[y:y2, x:x2] = 255
+    kinds = {b["id"]: b["type"] for b in shown}
+    places = {b["id"]: b["bbox"] for b in shown}
+    la = assign(unmerge(orig, lines, places), shown, places)
+    lb = assign(unmerge(made, layout.ocr_lines(made), boxes), shown, boxes)
+    dist = chars = 0
+    diffs = []
+    for i, kind in kinds.items():
+        if kind in NOT_READ:
+            continue
+        a, b = words(la[i]), words(lb[i])
+        d, found = diff(a, b, kind == "table")
+        dist += d
+        chars += max(len(" ".join(w["t"] for w in a)), len(" ".join(w["t"] for w in b)))
+        diffs += [{"block": i, **f} for f in found]
+    text = [b for b in shown if b["type"] not in NOT_READ and (b["text"] or b.get("table"))]
+    if judge:  # opinions already given stay valid: only the boxes looked at change
+        known = page.setdefault("judged", {})
+        known.update(judge(orig, made, [b for b in text if b["id"] not in known], boxes))
+    # Common crop: the union of the boxes. The rebuilt page may continue further down.
+    x1, y1 = (max(0, int(min(b["bbox"][k] for b in shown)) - 3 * pad) for k in (0, 1))
+    x2, y2 = (int(max(b["bbox"][k] for b in shown)) + 3 * pad for k in (2, 3))
+    ia, ib = verify.ink(orig), verify.ink(made)
+    rows = np.flatnonzero(ib.any(axis=1))
+    end = max(y2, int(rows[-1]) + 3 * pad if len(rows) else 0)
+    ca, cb = np.s_[y1:y2, x1:x2], np.s_[y1:end, x1:x2]
+    out = {"dist": dist, "chars": chars, "text": round(max(0, 1 - dist / chars), 4) if chars else None,
+           "layout": layout_similarity(ia[ca], ib[cb]), "diffs": [{k: d[k] for k in ("block", "orig", "res")} for d in diffs]}
+    if judge:
+        out["judged"] = {b["id"]: known[b["id"]] for b in text if b["id"] in known}
+    h = end - y1
+    full = lambda m: np.vstack([m, np.zeros((h - m.shape[0], m.shape[1]), bool)]) if m.shape[0] < h else m
+    ma, mb = full(ia[ca]), full(ib[cb])
+    w = min(ma.shape[1], mb.shape[1])
+    over = np.full((h, w, 3), 255, np.uint8)
+    over[ma[:, :w]], over[mb[:, :w]], over[ma[:, :w] & mb[:, :w]] = RED, BLUE, (30, 30, 30)
+    views = {"original": _mark(orig, [x for d in diffs for x in d["a"]])[ca],
+             "result": _mark(made, [x for d in diffs for x in d["b"]])[cb], "overlay": over}
+    for k, v in views.items():
+        cv2.imwrite(str(rdir / f"compare-{page['n']}-{k}.jpg"), v, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return out
+
+
+def summary(pages):
+    done = [p["compare"] for p in pages if p.get("compare")]
+    chars, lay = sum(c["chars"] for c in done), [c["layout"] for c in done if c["layout"] is not None]
+    votes = [v >= similarity.SAME for c in done for v in c.get("judged", {}).values()]
+    return {"jev_sim": round(sum(votes) / len(votes), 4) if votes else None, "text_sim": round(max(0, 1 - sum(c["dist"] for c in done) / chars), 4) if chars else None,
+            "layout_sim": round(sum(lay) / len(lay), 4) if lay else None, "diffs": sum(len(c["diffs"]) for c in done) if done else None}

@@ -1,0 +1,14 @@
+Relazione annuale sul consumo energetico
+Nel corso dell'anno la sede principale ha ridotto i consumi elettrici del 12 per cento rispetto all'esercizio precedente. Il risultato dipende soprattutto dalla sostituzione dell'impianto di illuminazione e da una gestione più attenta degli orari di accensione.
+La temperatura media degli uffici è stata mantenuta tra 19 e 21 gradi durante l'inverno. Le verifiche periodiche hanno evidenziato perdite di calore lungo la facciata nord, dove sono previsti nuovi interventi di isolamento entro la primavera.
+1. Dati per trimestre
+Trimestre Consumo (kWh) Costo (€)
+Primo 18.450 4.612,50
+Secondo 14.200 3.550,00
+Terzo 12.980 3.245,00
+Quarto 16.730 4.182,50
+Figura 1. Andamento dei consumi
+Figura 2. La mascotte della sede
+2. Formula di calcolo
+Il costo totale si ottiene sommando i consumi moltiplicati per il prezzo unitario:
+Il responsabile

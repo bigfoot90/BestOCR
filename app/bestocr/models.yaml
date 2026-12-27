@@ -1,0 +1,81 @@
+# Model registry. Entries are interchangeable: only this configuration changes.
+#
+# engine     dmr       -> Docker Model Runner (llama.cpp, GGUF files); the app crops the regions
+#            structure -> separate Python service with PaddlePaddle (whole page)
+# ref        model reference to pull
+# prompt     official text for each region type; without "chart", charts are not converted
+# context    context tokens requested from DMR (its default value is lower)
+# pixels     minimum and maximum number of pixels of the crop sent to the model
+models:
+  - id: paddleocr-vl
+    name: PaddleOCR-VL 1.8
+    engine: dmr
+    ref: hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF
+    size_gb: 1.82
+    context: 16384
+    pixels: [112896, 1003520]
+    prompt:
+      text: "OCR:"
+      table: "Table Recognition:"
+      formula: "Formula Recognition:"
+      chart: "Chart Recognition:"
+      stamp: "Seal Recognition:"
+  - id: pp-structurev3
+    name: PP-StructureV3
+    engine: structure
+  - id: xiaomi-ocr-0
+    name: Xiaomi-OCR-0
+    engine: dmr
+    ref: hf.co/prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K
+    size_gb: 0.84
+    context: 8192
+    pixels: [65536, 1003520]
+    no_thinking: true
+    prompt:
+      text: "Extract the text in the image."
+      table: "Parse the table in the image into OTSL."
+      formula: "Identify the formula in the image and represent it using LATEX format."
+      stamp: "Extract the text in the image."
+  - id: glm-ocr
+    name: GLM-OCR
+    engine: dmr
+    ref: ai/glm-ocr:q8_0
+    size_gb: 1.43
+    context: 8192
+    pixels: [112896, 1003520]
+    prompt:
+      text: "Text Recognition:"
+      table: "Table Recognition:"
+      formula: "Formula Recognition:"
+      stamp: "Text Recognition:"
+  - id: minicpm-ocr
+    name: MiniCPM-OCR 1.0
+    engine: dmr
+    ref: hf.co/openbmb/MiniCPM-OCR-1.0-gguf:Q8_0
+    size_gb: 1.71
+    context: 8192
+    pixels: [65536, 1003520]
+    no_thinking: true
+    prompt:
+      text: "Text Recognition:"
+      table: "Table Recognition:"
+      formula: "Formula Recognition:"
+      chart: "Chart to Table:"
+      stamp: "Seal Recognition:"
+
+# OCR models transcribe, they do not describe pictures: a general vision model is needed.
+descriptor:
+  name: Qwen3-VL 2B
+  ref: ai/qwen3-vl:2B-UD-Q4_K_XL
+  size_gb: 1.95
+  context: 8192
+  pixels: [65536, 602112]
+  no_thinking: true
+
+# Chooses which box is the caption of a figure when the position is not enough.
+decider:
+  name: Jev-Vision 2B
+  ref: hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
+  size_gb: 1.6
+  context: 8192
+  pixels: [65536, 1003520]
