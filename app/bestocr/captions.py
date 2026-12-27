@@ -12,6 +12,7 @@ import cv2
 from . import dmr, recon, textfmt
 
 NEAR = 6           # text boxes offered to the model
+FAR = 0.33         # how far a caption can be, as a share of the page height
 SIDE = 700         # longest side of the crop sent, in pixels
 TEXT = {"text", "caption", "footer"}
 SYSTEM = ("Judge the image using the supplied context. Select the best declared answer in the required format. "
@@ -22,7 +23,7 @@ NONE = "None of them: the picture has no caption"
 
 
 def candidates(fig, blocks, page, taken=()):
-    """Texts closest to the figure, within a third of the page and not already taken by another one."""
+    """Texts closest to the figure, not too far and not already taken by another one."""
     wide = 1.3 * (fig["bbox"][2] - fig["bbox"][0])
     near = []
     for b in blocks:
@@ -31,7 +32,7 @@ def candidates(fig, blocks, page, taken=()):
         body = b["type"] == "text" and not recon.LABEL.match(text) and b["bbox"][2] - b["bbox"][0] > wide
         if b["type"] in TEXT and text and not body and b["id"] not in taken:
             near.append((distance(b["bbox"], fig["bbox"]), b))
-    near = [n for n in near if n[0] < 0.33 * page["h"]]
+    near = [n for n in near if n[0] < FAR * page["h"]]
     return [b for _, b in sorted(near, key=lambda n: n[0])[:NEAR]]
 
 

@@ -13,7 +13,7 @@ export async function loadLocale(locale) {
 const lookup = (path) => path.split(".").reduce((node, key) => node?.[key], catalog);
 const fill = (text, args) => text.replace(/\{(\w+)\}/g, (all, key) => key in args ? message(args[key]) : all);
 
-/** Text of the interface: t("start") or t("types.table"). */
+/** Text of the interface: t("cancel") or t("types.table"). */
 export function t(path, args = {}) {
   const text = lookup(path.includes(".") ? path : `ui.${path}`);
   return typeof text === "string" ? fill(text, args) : path;

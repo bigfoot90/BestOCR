@@ -16,6 +16,12 @@
   <symbol id="i-new" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
   <symbol id="i-side" viewBox="0 0 16 16"><path d="M2 3h5v10H2zM9 3h5v10H9z"/></symbol>
   <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2v8.5M4.7 7.5 8 10.8l3.3-3.3M2.5 13.5h11"/></symbol>
+  <symbol id="i-add-box" viewBox="0 0 16 16"><path d="M13.5 7V2.5h-11v11H7M11.5 9v5M9 11.5h5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.5 3 2.5 6l3 3M2.5 6H9a4 4 0 0 1 0 8H6"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 16 16"><path d="m10.500 3 3 3-3 3M13.500 6H7a4 4 0 0 0 0 8h3"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 16 16"><path d="M13.500 8a5.500 5.500 0 1 1-1.700-4M12.500 1.500V4.500H9.500"/></symbol>
+  <symbol id="i-crop" viewBox="0 0 16 16"><path d="M4.500 1.500v10h10M1.500 4.500h10v10"/></symbol>
+  <symbol id="i-delete" viewBox="0 0 16 16"><path d="M2.500 4.500h11M6 4.500v-2h4v2M4 4.500l.7 9h6.600l.7-9M6.800 7v4M9.200 7v4"/></symbol>
   <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
 </svg>
 
@@ -23,10 +29,14 @@
   <img class="logo" src="icon.svg" alt=""><strong class="brand">BestOCR</strong>
   <button id="new-scan" data-i18n-title="new_scan_help" hidden><svg><use href="#i-new"/></svg><span data-i18n="new_scan"></span></button>
   <button id="document-menu" class="icon" data-i18n-title="document_menu" hidden><svg><use href="#i-more"/></svg></button>
+  <div class="end">
+    <button id="fidelity" class="fidelity" hidden><span data-i18n="fidelity"></span> <b id="fidelity-value"></b></button>
+    <button id="confirm" class="primary" hidden></button>
+  </div>
 </header>
 
 <div id="progress" class="progress" hidden>
-  <span id="phase"></span><progress id="bar" max="100" value="0"></progress><button id="cancel" class="flat" data-i18n="cancel"></button>
+  <span id="phase" role="status"></span><progress id="bar" max="100" value="0"></progress><b id="percent"></b><button id="cancel" class="flat" data-i18n="cancel"></button>
 </div>
 <div id="notices" role="status" aria-live="polite"></div>
 
@@ -36,11 +46,18 @@
       <header><h2 data-i18n="settings"></h2><button id="panel-close" class="icon flat" data-i18n-title="panel_hide"><svg><use href="#i-close"/></svg></button></header>
       <p id="file-info" class="muted" hidden></p>
       <div class="settings" id="settings">
-        <label class="wide"><span data-i18n="model"></span><select id="model"></select></label>
+        <!-- A choice of models with a single entry is hidden. -->
+        <label class="wide"><span id="model-kind"></span><select id="model"></select></label>
         <label class="wide"><span data-i18n="layout"></span><select id="layout"></select></label>
+        <label class="check wide"><input type="checkbox" id="descriptions" checked><span data-i18n="descriptions"></span></label>
+        <label class="wide"><span data-i18n="descriptor"></span><select id="descriptor"></select></label>
+        <label class="wide"><span data-i18n="sheet"></span><select id="sheet"></select></label>
+        <div class="custom wide" id="custom-sheet" hidden>
+          <label><span data-i18n="sheet_width"></span><input id="sheet-width" type="number" min="40" max="1300" value="210" required></label>
+          <label><span data-i18n="sheet_height"></span><input id="sheet-height" type="number" min="40" max="1300" value="297" required></label>
+        </div>
         <label><span data-i18n="language"></span><select id="language"></select></label>
         <label><span data-i18n="dpi"></span><select id="dpi"></select></label>
-        <label class="check wide"><input type="checkbox" id="descriptions" checked><span data-i18n="descriptions"></span></label>
       </div>
       <p id="model-status" class="muted"></p>
     </section>
@@ -53,36 +70,52 @@
   <div id="backdrop"></div>
 
   <section id="stage" class="stage">
-    <div class="toolbar" id="toolbar" hidden>
-      <div role="tablist" class="tabs" id="tabs" data-i18n-title="tabs">
-        <button role="tab" data-tab="original" data-i18n="tab_original"></button>
-        <button role="tab" data-tab="formatted" data-i18n="tab_formatted"></button>
-        <button role="tab" data-tab="markdown" data-i18n="tab_markdown"></button>
-        <button role="tab" data-tab="verify" data-i18n="tab_verify"></button>
-        <button role="tab" data-tab="compare" data-i18n="tab_compare"></button>
+    <div class="toolbar" id="toolbar">
+      <div role="tablist" class="steps" id="steps" data-i18n-title="steps">
+        <button role="tab" data-step="document"><i></i><span data-i18n="step_document"></span></button>
+        <button role="tab" data-step="boxes"><i></i><span data-i18n="step_boxes"></span></button>
+        <button role="tab" data-step="result"><i></i><span data-i18n="step_result"></span></button>
+        <button role="tab" data-step="verify"><i></i><span data-i18n="step_verify"></span></button>
+        <button role="tab" data-step="compare"><i></i><span data-i18n="step_compare"></span></button>
       </div>
-      <div class="tools">
+      <div class="tools" id="tools">
+        <div class="views extra" id="views" role="group" data-i18n-title="views">
+          <button data-view="formatted" data-i18n="view_formatted"></button><button data-view="markdown" data-i18n="view_markdown"></button><button data-view="original" data-i18n="view_original"></button>
+        </div>
+        <button id="side" class="icon extra" data-i18n-title="side" aria-pressed="true"><svg><use href="#i-side"/></svg></button>
         <div class="group" id="pager">
-          <button id="previous" class="icon" data-i18n-title="previous">‹</button><span id="page-number"></span><button id="next" class="icon" data-i18n-title="next">›</button>
+          <button id="previous" class="icon" data-i18n-title="previous">‹</button><button id="page-number"></button><b id="page-fidelity" data-i18n-title="page_fidelity"></b><button id="next" class="icon" data-i18n-title="next">›</button>
         </div>
         <div class="group extra" id="zoom-group">
           <button id="zoom-out" class="icon" data-i18n-title="zoom_out">−</button><button id="zoom" data-i18n-title="zoom"></button><button id="zoom-in" class="icon" data-i18n-title="zoom_in">+</button>
         </div>
-        <button id="side" class="icon extra" data-i18n-title="side" aria-pressed="true"><svg><use href="#i-side"/></svg></button>
         <button id="download" data-i18n-title="download"><svg><use href="#i-download"/></svg><span data-i18n="download"></span></button>
         <button id="more" class="icon" data-i18n-title="more"><svg><use href="#i-more"/></svg></button>
       </div>
     </div>
-    <div class="panes" id="panes">
-      <div id="pane-start" class="pane start" hidden><label id="drop-area">
-        <input type="file" id="file" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf">
-        <b data-i18n="drop_title"></b><span id="drop-help"></span></label></div>
-      <div id="pane-original" class="pane" hidden><div class="sheet"><img id="image" data-i18n-title="original_alt" alt=""><svg id="boxes-layer"></svg></div></div>
-      <pre id="pane-markdown" class="pane" hidden></pre>
-      <div id="pane-formatted" class="pane" hidden><article class="sheet page" id="page"></article></div>
-      <div id="pane-verify" class="pane" hidden></div>
-      <div id="pane-compare" class="pane" hidden><div id="compare-models"></div><div id="compare-metrics"></div><div id="compare-pages"></div></div>
-      <aside id="detail" hidden></aside>
+    <div class="editbar" id="editbar" hidden>
+      <button id="add-box" data-i18n-title="add_box_help" aria-pressed="false"><svg><use href="#i-add-box"/></svg><span data-i18n="add_box"></span></button>
+      <button id="undo" class="icon" data-i18n-title="undo"><svg><use href="#i-undo"/></svg></button>
+      <button id="redo" class="icon" data-i18n-title="redo"><svg><use href="#i-redo"/></svg></button>
+      <button id="rotate" data-i18n-title="rotate_help"><svg><use href="#i-rotate"/></svg><span data-i18n="rotate"></span></button>
+      <button id="whole"><svg><use href="#i-crop"/></svg><span></span></button>
+      <span id="edit-hint" class="muted"></span>
+    </div>
+    <div class="body">
+      <div class="panes" id="panes">
+        <div id="pane-start" class="pane start" hidden>
+          <div id="again" class="again" hidden><p id="detect-help"></p><button id="detect" class="primary" data-i18n="detect"></button></div>
+          <label id="drop-area"><input type="file" id="file" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf"><b id="drop-title"></b><span id="drop-help"></span></label>
+        </div>
+        <!-- Every pane has one element for each page of the document. -->
+        <div id="pane-original" class="pane" hidden></div>
+        <div id="pane-markdown" class="pane" hidden></div>
+        <div id="pane-formatted" class="pane" hidden></div>
+        <div id="pane-verify" class="pane" hidden></div>
+        <div id="pane-compare" class="pane" hidden><div id="compare-models"></div><p id="compare-summary"></p><div id="compare-pages"></div><div id="compare-metrics"></div></div>
+        <aside id="detail" hidden></aside>
+      </div>
+      <nav id="rail" class="rail" data-i18n-title="minimap" hidden></nav>
     </div>
   </section>
 </main>
@@ -90,6 +123,7 @@
   <button id="panel-toggle" data-i18n-title="panel_toggle" aria-controls="panel"><svg><use href="#i-panel"/></svg><span data-i18n="settings"></span></button>
   <div id="legend" class="legend" hidden></div>
 </footer>
+<div id="box-tools" class="box-tools" hidden><select id="box-type" data-i18n-title="box_type"></select><button id="box-delete" class="icon" data-i18n-title="delete_box"><svg><use href="#i-delete"/></svg></button></div>
 <div id="drop" class="drop" data-i18n="drop_release" hidden></div>
 <script src="katex/katex.min.js"></script>
 <script type="module" src="js/app.js"></script>

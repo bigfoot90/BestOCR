@@ -2,7 +2,7 @@
 
 It looks for the pieces of the original that were left out. Nothing is read again, unless SIMILARITY_METHOD=ocr: in that case
 both images also go through PP-OCRv6 and the two readings are compared.
-Descriptions, extracted data and transcriptions added by the app are left out of the compared page.
+Descriptions and transcriptions added by the app are left out of the compared page.
 """
 import copy
 import ctypes
@@ -14,11 +14,11 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 from rapidfuzz.distance import Levenshtein
 
-from . import config, export, layout, missing, recon, similarity, verify
+from . import additions, config, export, layout, missing, recon, similarity, verify
 
 NOT_READ = config.VISUAL | {"formula"}  # crops identical to the original, or content PP-OCR cannot read
 BULLETS = re.compile("[•◦∘⚬∙▪▫■□●○。·]")  # PP-OCRv6 often misses or confuses bullet symbols, so they are left out of the comparison
-RED, BLUE = (40, 40, 220), (200, 90, 20)
+RED, BLUE = (44, 0, 240), (200, 90, 20)
 
 
 def strip(page):
@@ -31,15 +31,17 @@ def strip(page):
     return p
 
 
-def render(page, rdir):
-    """Page as in the downloadable PDF. Returns the image and the block positions {id: (x, y)}, in pixels of the original."""
-    pdf = pdfium.PdfDocument(export.office(export.docx({"pages": [page]}, rdir, bookmarks=True), "pdf"))
+def render(page, rdir, phrases=()):
+    """Page as in the downloadable PDF. Returns the image, the block positions {id: (x, y)} and where the phrases are, in pixels of the original."""
+    pdf = pdfium.PdfDocument(export.office(export.docx({"pages": [page]}, rdir, bookmarks=True), "pdf", [page]))
     try:
-        sheets, tops, s = [], [], None
+        sheets, tops, spots, s = [], [], [], None
         for sheet in pdf:
             s = page["w"] / sheet.get_width()
             tops.append(sum(i.shape[0] for i in sheets))
             sheets.append(sheet.render(scale=s, rev_byteorder=False).to_numpy()[:, :, :3].copy())
+            spots += [[x1 * s, tops[-1] + (sheet.get_height() - y2) * s, x2 * s, tops[-1] + (sheet.get_height() - y1) * s]
+                      for x1, y1, x2, y2 in (_places(sheet, phrases) if phrases else [])]
         pos = {}
         for b in page["blocks"]:
             d = raw.FPDF_GetNamedDestByName(pdf.raw, b["id"].encode())
@@ -51,9 +53,30 @@ def render(page, rdir):
                 pos[b["id"]] = (v[0].value * s, tops[i] + (pdf[i].get_height() - v[1].value) * s)
         width = max(i.shape[1] for i in sheets)
         sheets = [cv2.copyMakeBorder(i, 0, 0, 0, width - i.shape[1], cv2.BORDER_CONSTANT, value=(255,) * 3) for i in sheets]
-        return np.vstack(sheets), pos
+        return np.vstack(sheets), pos, spots
     finally:
         pdf.close()
+
+
+def _places(sheet, phrases):
+    """Boxes of the phrases in a sheet of the PDF, one for each line: [x1, y1, x2, y2] in points, from the bottom."""
+    chars, text, owner, out = sheet.get_textpage(), "", [], []
+    for i in range(chars.count_chars()):
+        k = additions.bare(chr(raw.FPDFText_GetUnicode(chars.raw, i)))
+        text, owner = text + k, owner + [i] * len(k)
+    for phrase in map(additions.bare, phrases):
+        at = text.find(phrase)
+        while at >= 0:
+            rows = []
+            for i in dict.fromkeys(owner[at:at + len(phrase)]):
+                x1, y1, x2, y2 = chars.get_charbox(i, loose=True)
+                if rows and x1 >= rows[-1][0] and min(y2, rows[-1][3]) > max(y1, rows[-1][1]):
+                    rows[-1] = [rows[-1][0], min(y1, rows[-1][1]), x2, max(y2, rows[-1][3])]
+                else:
+                    rows.append([x1, y1, x2, y2])
+            out += rows
+            at = text.find(phrase, at + len(phrase))
+    return out
 
 
 def without(img, blocks, hidden, pad):
@@ -194,12 +217,12 @@ def _mark(img, boxes):
     return out
 
 
-def _number(img, pieces):
-    """Frames the missing pieces and numbers them as in the list."""
+def _number(img, places):
+    """Frames the pieces to check, given as {number in the list: box}. The frame is thick, to be seen when the page is small."""
     out, s = img.copy(), max(0.5, img.shape[1] / 1300)
-    for i, p in enumerate(pieces, 1):
-        x1, y1, x2, y2 = p["bbox"]
-        cv2.rectangle(out, (x1 - 4, y1 - 4), (x2 + 4, y2 + 4), RED, max(2, round(3 * s)))
+    for i, box in places.items():
+        x1, y1, x2, y2 = (int(v) for v in box)
+        cv2.rectangle(out, (x1 - 6, y1 - 6), (x2 + 6, y2 + 6), RED, max(3, round(7 * s)))
         (w, h), _ = cv2.getTextSize(str(i), cv2.FONT_HERSHEY_SIMPLEX, 0.8 * s, 2)
         x, y = max(0, x1 - w - 14), max(h + 8, y1 + h + 4)
         cv2.rectangle(out, (x, y - h - 6), (x + w + 8, y + 6), RED, -1)
@@ -235,7 +258,9 @@ def compare_page(page, rdir, hidden=(), judge=None):
     img = cv2.imread(str(rdir / f"page-{page['n']}.png"))
     pad = max(3, page["w"] // 300)
     orig = without(img, p["blocks"], hidden, pad)
-    made, pos = render(p, rdir)  # whole page first, then hide: removing blocks earlier would move the others
+    ia = verify.ink(orig)
+    added = {i: a for i, a in additions.find(p["blocks"], page.get("lines") or [], ia, page["dpi"]).items() if any(b["id"] == i for b in shown)}
+    made, pos, spots = render(p, rdir, [x for a in added.values() for x in a["added"]])  # whole page first, then hide: removing blocks earlier would move the others
     boxes = rendered_boxes(p["blocks"], pos, made.shape)
     for b in p["blocks"]:
         if b["type"] in hidden:
@@ -244,17 +269,21 @@ def compare_page(page, rdir, hidden=(), judge=None):
     dist, chars, diffs = 0, 0, []
     if config.SIMILARITY == "ocr":  # the reading of the original made at the start still holds
         dist, chars, diffs = _read(orig, made, shown, boxes, page.get("lines") or layout.ocr_lines(orig))
-    text = [b for b in shown if b["type"] not in NOT_READ and (b["text"] or b.get("table"))]
+    judged = lambda kind: kind not in (config.VISUAL if config.JUDGE else NOT_READ)  # the model made for OCR knows formulas too
+    text = [b for b in shown if judged(b["type"]) and (b["text"] or b.get("table"))]
     if judge:  # opinions already given stay valid: only the boxes looked at change
         known = page.setdefault("judged", {})
         known.update(judge(orig, made, [b for b in text if b["id"] not in known], boxes))
-    ia, ib = verify.ink(orig), verify.ink(made)
-    pieces, found = missing.find(ia, ib, p["blocks"], boxes, page["dpi"], hidden)
+    ib = verify.ink(made)
+    pieces, found = missing.find(ia, ib, p["blocks"], boxes, page["dpi"], hidden,
+                                 recon.read_areas(p["blocks"], page.get("lines") or []), added)
     # The rebuilt page may continue further down, on a second sheet.
     rows = np.flatnonzero(ib.any(axis=1))
     h = max(ia.shape[0], int(rows[-1]) + 3 * pad if len(rows) else 0)
     out = {"dist": dist, "chars": chars, "text": round(max(0, 1 - dist / chars), 4) if chars else None, "found": found, "missing": pieces,
            "layout": layout_similarity(ia, ib[:h]), "diffs": [{k: d[k] for k in ("block", "orig", "res")} for d in diffs]}
+    # One number for the page: how much of the content is there, and how close it is to its place.
+    out["fidelity"] = round(found * (1 if out["layout"] is None else out["layout"]), 4) if found is not None else None
     if judge:
         out["judged"] = {b["id"]: known[b["id"]] for b in text if b["id"] in known}
     full = lambda m: np.vstack([m, np.zeros((h - m.shape[0], m.shape[1]), bool)]) if m.shape[0] < h else m[:h]
@@ -262,22 +291,30 @@ def compare_page(page, rdir, hidden=(), judge=None):
     w = min(ma.shape[1], mb.shape[1])
     over = np.full((h, w, 3), 255, np.uint8)
     over[ma[:, :w]], over[mb[:, :w]], over[ma[:, :w] & mb[:, :w]] = RED, BLUE, (30, 30, 30)
-    views = {"original": _number(_mark(orig, [x for d in diffs for x in d["a"]]), pieces),
-             "result": _mark(made, [x for d in diffs for x in d["b"]])[:h], "overlay": over}
+    in_added = lambda s: any(layout.inside(s, boxes[i]) > 0.5 for i in added if i in boxes)
+    spots = [[int(v) for v in s] for s in spots if in_added(s)]
+    made = _mark(made, [*(x for d in diffs for x in d["b"]), *spots])
+    views = {"original": _number(_mark(orig, [x for d in diffs for x in d["a"]]), {i: m["bbox"] for i, m in enumerate(pieces, 1)}),
+             "result": _number(made, {i: boxes[m["block"]] for i, m in enumerate(pieces, 1) if m["block"] in boxes})[:h],
+             "overlay": over}
     for i, m in enumerate(pieces, 1):
-        x1, y1, x2, y2 = m["bbox"]
-        views[f"missing-{i}"] = orig[max(0, y1 - 6):y2 + 6, max(0, x1 - 6):x2 + 6]
+        source, box = (made, boxes[m["block"]]) if "extra" in m and "with" not in m else (orig, m["bbox"])
+        x1, y1, x2, y2 = (int(v) for v in box)
+        views[f"missing-{i}"] = source[max(0, y1 - 6):y2 + 6, max(0, x1 - 6):x2 + 6]
     for k, v in views.items():
         cv2.imwrite(str(rdir / f"compare-{page['n']}-{k}.jpg"), v, [cv2.IMWRITE_JPEG_QUALITY, 85])
     return out
 
 
 def summary(pages):
+    """Averages of the pages. The fidelity of the document is the average of the values shown beside the pages."""
     done = [p["compare"] for p in pages if p.get("compare")]
     mean = lambda values: round(sum(values) / len(values), 4) if values else None
     given = lambda key: [c[key] for c in done if c.get(key) is not None]
     chars = sum(c["chars"] for c in done)
-    votes = [v >= similarity.SAME for c in done for v in c.get("judged", {}).values()]
-    return {"found": mean(given("found")), "missing": sum(map(len, given("missing"))) if given("missing") else None, "layout_sim": mean(given("layout")),
+    votes = [v >= similarity.threshold() for c in done for v in c.get("judged", {}).values()]
+    pieces = [m for c in done for m in c.get("missing") or []]
+    return {"fidelity": mean(given("fidelity")), "found": mean(given("found")), "missing": sum("found" in m for m in pieces) if done else None,
+            "extra": sum("extra" in m for m in pieces) if done else None, "layout_sim": mean(given("layout")),
             "text_sim": round(max(0, 1 - sum(c["dist"] for c in done) / chars), 4) if chars else None,
             "diffs": sum(len(c["diffs"]) for c in done) if chars else None, "jev_sim": mean(votes)}

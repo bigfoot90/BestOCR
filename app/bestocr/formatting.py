@@ -270,6 +270,18 @@ def _rows(img, b, dpi, serif, taken):
     return out or None
 
 
+def table_size(img, b, dpi, serif):
+    """Size in points of the text of a table, measured on the scan or, without lines to measure, taken from the height of the rows."""
+    row, sizes = (b["bbox"][3] - b["bbox"][1]) * 72 / dpi / len(b["table"]), []
+    for l in b.get("lines", []):
+        text, (x1, y1, x2, y2) = l["text"].strip(), [max(0, round(v)) for v in l["bbox"]]
+        runs = _runs(darkness(img[y1:y2, x1:x2])[0]) if len(text) > 2 and x2 > x1 and y2 > y1 else []
+        if runs:
+            sizes.append((runs[-1][1] - runs[0][0]) * 72 / dpi / recon.text_width(text, 1, serif))
+    size = statistics.median(sizes) if sizes else row * 0.5
+    return max(5.0, round(min(size, row * 0.8) * 2) / 2)
+
+
 def _size(rows, dpi, serif):
     """Size in points for which the fonts give the measured word widths."""
     v = [(w["x2"] - w["x1"]) * 72 / dpi / recon.text_width(w["t"], 1, serif, bool(w.get("b")), bool(w.get("i")))

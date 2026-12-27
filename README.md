@@ -18,56 +18,156 @@ From the project folder:
 ```bash
 docker compose up -d --build
 docker model pull hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF
+# Only for the descriptions:
 docker model pull ai/qwen3-vl:2B-UD-Q4_K_XL
 docker model pull hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
 ```
 
-Open <http://localhost:8080>, choose model, layout, language and DPI and drop a document: the recognition starts at once. Models can also be downloaded from the interface.
+Open <http://localhost:8080>, choose the settings and drop a document: the pages are prepared at once, then you check the boxes and start the recognition. Models can also be downloaded from the interface.
 
-On first use the app downloads the layout detector (about 135 MB) and the `structure` container downloads the PP-StructureV3 models. After that the network is no longer needed.
+On first use the app downloads the layout model (about 135 MB) and the `structure` container downloads the PP-StructureV3 models. After that the network is no longer needed. Documents never leave the computer, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
 
 The app only answers to the computer it runs on. To open it from another computer on the network, copy `.env.example` to `.env`, set `BIND=0.0.0.0` and restart. The app has no password: whoever reaches the port sees every document.
+
+## The steps
+
+Finding the boxes and reading them are two separate jobs. The bar above the document shows where you are; you can go back at any time.
+
+1. **Documento** (document): choose the model that reads, the one that finds the boxes, sheet size, language and DPI, then drop the file. Here you also choose whether to describe pictures, stamps and signatures, and with which model (see [Choosing the models](#choosing-the-models)).
+2. **Riquadri** (boxes): the server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them.
+3. **Risultato** (result): the rebuilt document, next to the original. Pages appear as they are read. When the last one is ready the document can be downloaded, without waiting for the descriptions: those arrive later, one by one.
+4. **Verifica** (check): what is missing or in excess compared with the original, and a value for each page (see [Verification](#verification)). Every piece has a button that goes back to its box, or adds one where there was none.
+5. **Altri modelli** (other models), optional: other models read the same boxes. The versions are side by side and the words that do not match in all of them are highlighted, then listed next to the crop of the original. **Usa questo risultato** makes one of them the result of the document.
+
+The value of the whole document, the mean of its pages, is always visible at the top right.
+
+After a correction to the boxes, the result says that it is out of date. Confirming again reads only the boxes that changed: the others, and their descriptions, are reused. If you put the boxes back as they were, the previous result is valid again.
+
+### Correcting the boxes
+
+- **Move and resize**: drag a box, or one of its handles. The arrow keys move it by one pixel, with Shift by ten.
+- **Add**: drag on an empty area. To draw over another box, press **Aggiungi riquadro** or N first, or hold Shift.
+- **Change type or delete**: use the bar beside the selected box, the right click, or Del.
+- **Undo and redo**: Ctrl+Z and Ctrl+Shift+Z. The page of the change comes back on screen.
+- **Turn the page**, or go back to the uncut scan, if the automatic preparation was wrong. It works on the page whose number is in the toolbar, and its boxes are searched again.
+
+On a touch screen the first touch selects a box and the next one drags it, so that the page can still be scrolled.
+
+What is in no box does not reach the result: that is how to leave something out, for example a coffee stain.
 
 ## Interface
 
 The document takes all the space left by thin bars, and the window itself never scrolls.
 
-- **One document at a time**: settings are chosen on the start screen, before the file. **Nuova scansione** (new scan) goes back there, after asking if something is still running. Reloading the page returns to the document on screen.
-- **Settings and metrics** are in a panel on the left, opened and closed with **Impostazioni** at the bottom left. Beside a document the settings only tell how it was read. It starts open from 1200 px wide and closed below. From 900 px it sits beside the document and your choice is remembered; below, it opens over the document.
+- **One document at a time**: **Nuova scansione** (new scan) goes back to the start, after asking if something is still running. Reloading the page returns to the document on screen.
+- **Settings and metrics** are in a panel on the left, opened and closed with **Impostazioni** at the bottom left. Sheet, layout, language and DPI can be changed in the first step, OCR model and descriptions also in the second. A choice with a single entry is not shown. It starts open from 1200 px wide and closed below. From 900 px it sits beside the document and your choice is remembered; below, it opens over the document.
+- **Pages** are one below the other, as in a word processor: at the end of one, the next begins. The page number in the toolbar follows, and pressing it lists all the pages.
+- **The minimap** on the right shows every page in small, in all the steps after the first, with its boxes in their colours and its value. A light grey layer covers the part of the sheet that is on screen. In the check and in the comparison the other boxes fade, and a thick red frame marks what to look into: missing or repeated pieces, and boxes that the models read differently. The same frame is on the sheets. The whole column is a scrollbar: click where you want to go, or drag. It is narrower below 900 px and leaves its place to the document below 480 px.
 - **Side by side**, every block of the result is at the height it has in the original, and the two pages scroll together.
-- **Confronto modelli** (model comparison): choose the models and press **Elabora** to run the ones without a result, one after the other, with the same DPI, layout and language and without descriptions. The tab shows the metrics and the rebuilt pages next to the original. **Usa questo risultato** opens one of them in the other tabs, where it can be downloaded.
 - **Boxes** have a colour for each kind of content: titles, columns, text, tables, images, charts, captions, formulas, signatures and stamps, headers and footers, page numbers. The legend under the document shows and hides them.
-- **On wide windows** a finished result opens next to the original. **On small ones**, tools that do not fit in the toolbar move to the **⋮** menu.
+- **On small windows** only the current step keeps its name, and tools that do not fit in the toolbar move to the **⋮** menu.
 - **Right click** on a box to copy its text, save its crop, see its details or filter by type. Right click elsewhere on the page for zoom, pages, boxes and downloads. Shift + right click, or a text selection, keeps the browser menu.
-- **Keyboard**: ← and → change page, + and − zoom, 0 returns to automatic zoom, Esc closes. Ctrl + wheel zooms too.
+- **Keyboard**: ← and → change page, ↑, ↓, Page Up, Page Down, Home and End scroll, + and − zoom, 0 returns to automatic zoom, Esc closes. Ctrl + wheel zooms too.
 
 ## Models
 
-| Model | Engine | Origin |
-|---|---|---|
-| PaddleOCR-VL 1.8 (default) | DMR | official PaddlePaddle GGUF |
-| PP-StructureV3 | `structure` container, PaddlePaddle | PaddleOCR 3.8 |
-| Xiaomi-OCR-0 | DMR | third-party GGUF, not verified by Xiaomi |
-| GLM-OCR | DMR | Docker `ai/` catalog |
-| MiniCPM-OCR 1.0 | DMR | official OpenBMB GGUF |
-| Qwen3-VL 2B | DMR | descriptions only |
-| Jev-Vision 2B | DMR | captions only, plus similarity if enabled; third-party GGUF |
+| Model | Kind | Engine | Origin |
+|---|---|---|---|
+| PaddleOCR-VL 1.8 (default) | vision | DMR | official PaddlePaddle GGUF |
+| Xiaomi-OCR-0 | vision | DMR | third-party GGUF, not verified by Xiaomi |
+| GLM-OCR | vision | DMR | Docker `ai/` catalog |
+| MiniCPM-OCR 1.0 | vision | DMR | official OpenBMB GGUF |
+| PP-StructureV3 | pipeline | `structure` container, PaddlePaddle | PaddleOCR 3.8 |
+| Qwen3-VL 2B and 4B | descriptions only | DMR | Docker `ai/` catalog |
+| PP-DocLayoutV4 and the other [layout models](#layout-models) | boxes | onnxruntime, inside the app | Hugging Face |
+| Jev-Vision 2B | captions, plus similarity if enabled | DMR | third-party GGUF |
+| MiniCPM-OCR Jev | similarity only, if enabled | `jev` container, llama.cpp | official OpenBMB GGUF |
 
-To add or change a model, edit `app/bestocr/models.yaml` and rebuild the image.
+These are the initial choices. `OCR_MODELS`, `LAYOUT_MODELS` and `DESCRIPTION_MODELS` replace them.
+
+### Choosing the models
+
+There are three choices, each with its own variable:
+
+| Variable | Job of the models | Entries |
+|---|---|---|
+| `LAYOUT_MODELS` | find the boxes | short names of the [layout models](#layout-models) |
+| `OCR_MODELS` | read them | short names or references for Docker Model Runner |
+| `DESCRIPTION_MODELS` | describe pictures, stamps and signatures | references for Docker Model Runner |
+
+They follow the same rules:
+
+- The entries are separated by commas, in the order in which the interface shows them. **The first one is selected at start.**
+- Without a value all the models of `.env.example` are there, starting from those tested the most.
+- **With a single entry the choice disappears from the interface**, which has one line less. If the only entry is in `OCR_MODELS`, the last step disappears too, because there is nothing to compare with.
+- Nothing has to be rebuilt: `docker compose up -d` is enough.
+
+For example, one model for the boxes, two that read and one that describes:
+
+```bash
+LAYOUT_MODELS=pp-doclayoutv4
+OCR_MODELS=paddleocr-vl,pp-structurev3
+DESCRIPTION_MODELS=ai/qwen3-vl:2B-UD-Q4_K_XL
+```
+
+In `OCR_MODELS` each entry is one of these:
+
+- **A short name**: `paddleocr-vl`, `pp-structurev3`, `xiaomi-ocr-0`, `glm-ocr` or `minicpm-ocr`.
+- **The reference of another version of these models**, such as `hf.co/openbmb/MiniCPM-OCR-1.0-gguf:Q4_K_M`. It is recognised by the short name inside the reference and gets the same requests and the same context.
+- **The reference of any other vision model** that Docker Model Runner can run with llama.cpp. DMR gives name and size of a model but not the requests it was trained with, so the app asks with generic ones: plain text, tables in HTML, formulas in LaTeX. A model made for OCR may need its own: add it to `app/bestocr/models.yaml`, where a short name, requests, context and image size are written together, and rebuild the image.
+
+A model of `OCR_MODELS` or `DESCRIPTION_MODELS` that has not been downloaded yet is marked in the interface, with a button to download it through DMR. PP-StructureV3 does not run in DMR, so it has only its short name.
+
+Layout models do not run in DMR either: the app downloads the chosen one by itself the first time it is used, and checks that the file is the expected one. A name it does not know is ignored, with a line in `docker compose logs app`.
+
+The `models` section of Docker Compose is not used, because there every model has to be written by hand in the file: a list in a variable cannot fill it.
+
+### Vision and pipeline models
+
+| | Vision | Pipeline |
+|---|---|---|
+| Boxes | from the layout model you choose | the same |
+| Reads | one box at a time | the page, with the same boxes |
+| Descriptions of pictures, stamps and signatures | by a separate model, if you want them | the same |
+
+What a vision model writes is taken as it is. What it left out or added by itself is shown in **Verifica**, and where it differs from the other models in **Altri modelli**.
+
+The descriptions come from a separate model because the vision models are made to transcribe. Asked in English to describe a photo, a stamp and a signature, they answered like this:
+
+| | Photo of a cat | Red stamp | Signature |
+|---|---|---|---|
+| PaddleOCR-VL 1.8 | nothing | only its words, two letters wrong | "whm" |
+| Xiaomi-OCR-0 | right | a person with a white shirt: invented | "m" |
+| GLM-OCR | right | only its words, two letters wrong | "a blue underline" |
+| MiniCPM-OCR 1.0 | right | right | right |
+
+MiniCPM-OCR was the only one right on all three, but with the request in Italian that the app uses it copied the example given in it instead of describing the photo.
+
+The vision models read one box at a time, as in the pipelines published by their authors. Reading a whole page at once was tried on a page with columns, a table, a chart and a formula: Xiaomi-OCR-0 and MiniCPM-OCR transcribed the text well, but no position, picture, stamp or signature comes back, MiniCPM-OCR returned the table as plain text and PaddleOCR-VL as a list of cells.
 
 ## How it works
 
-1. The page is converted to an image at the chosen DPI and deskewed (pypdfium2, OpenCV).
-2. PP-DocLayoutV4 or V3, on onnxruntime, finds titles, text, tables, images, charts, formulas and stamps. If it cannot be downloaded, a less accurate fallback model included in the image is used, and the app says so.
-3. Each box is cropped and sent to the chosen model with the official prompt for its type. PP-StructureV3 is the exception: it analyses the whole page with its own layout.
-4. PP-OCRv6 small, on onnxruntime, measures lines and font sizes. If the chosen model fails on a text, the block uses this reading and declares it.
-5. The formatting inside the text is measured on the scan, because the models return only the words (see [Formatting](#formatting)).
-6. The rebuilt page is compared with the original (see [Verification](#verification)).
-7. Qwen3-VL describes images, charts, signatures and stamps. Formulas and tables are described only if their transcription failed or is incomplete, because otherwise their content is already in the document. Images and charts that already have their own caption are skipped (see [Captions](#captions)). The same model is used whatever OCR model is chosen.
+1. The page is converted to an image at the chosen DPI and put on the sheet (see [Page preparation](#page-preparation)).
+2. PP-DocLayoutV4, or the layout model you chose (see [Layout models](#layout-models)), on onnxruntime, finds titles, text, tables, images, charts, formulas and stamps. If it cannot be downloaded, a less accurate fallback model included in the image is used, and the app says so.
+3. PP-OCRv6 small, on onnxruntime, measures lines and font sizes. Lines that no box contains get their own box.
+4. You check the boxes and confirm them. From here on their position and type do not change, whatever model reads them.
+5. Each box is cropped and sent to the chosen model with the official prompt for its type. PP-StructureV3 receives the page together with the boxes, and its own layout model is not used. If a model fails on a text, the block uses the reading of PP-OCRv6 and declares it. Charts stay pictures: some models can turn them into a table, but its numbers would be guessed from the bars. A box with nothing but paper is not sent, because a model can write something even about that.
+6. The formatting inside the text is measured on the scan, because the models return only the words (see [Formatting](#formatting)). The document can now be downloaded.
+7. The rebuilt page is compared with the original (see [Verification](#verification)).
+8. If requested, Qwen3-VL or the model you chose describes images, charts, signatures and stamps. Formulas and tables are described only if their transcription failed or is incomplete, because otherwise their content is already in the document. Images and charts that already have their own caption are skipped (see [Captions](#captions)). The same model describes them whatever model reads the text, so a picture has the same description in every version of the document. Only a formula or a table that one model could not read has a description just there.
 
-Descriptions come last because they can take long. Each page can be looked at as soon as it is read: where a description is on its way there is a loader, replaced when the text arrives. Downloads are enabled when everything is finished. Stopping during this last step keeps the document, with the descriptions made so far.
+Descriptions come last because they can take long. Where one is on its way there is a loader, replaced when the text arrives. A file downloaded meanwhile holds the descriptions ready at that moment. Stopping during the last two points keeps the document.
 
 So onnxruntime and OpenCV work around the OCR models, not in their place.
+
+## Page preparation
+
+- **Trimming**: if the scan also shows what is around the sheet, such as the dark bed of the scanner, the sheet is cut out. If its outline is not clear nothing is cut.
+- **Orientation**: pages turned by 90, 180 or 270 degrees are put upright, by reading a few lines in both directions. A page with almost no text stays as it is.
+- **Deskewing**: small tilts are corrected.
+- **Sheet size**: A4 (default), A3, A5, Letter, Legal or any size in millimetres. It gives the downloaded document its page size, and the scale of the fonts when the file does not say its resolution. Portrait or landscape is recognised by itself. If the page has other proportions, the missing part is filled with the colour of the paper.
+
+The page is prepared once, and every following step uses the same image.
 
 ## Formatting
 
@@ -76,15 +176,37 @@ The words come from the chosen model; how they look is measured on the page, so 
 - **Bold and italic** are decided word by word, comparing stroke width and slant with the same word set in type.
 - **Paragraphs**: a line ends a paragraph if the first word of the next one would have fitted on it. Alignment (left, centred, right, justified) and indents come from the position of the lines.
 - **Lists**: bullets, numbers, letters and Roman numerals, with their levels. In Word they are native lists: adding an item renumbers the others. Markdown only has bullets and numbers, so letters and Roman numerals are written after a bullet.
+- **Tables and formulas**: the text of a table has the size measured on the scan. Formulas take the usual size of the text in the page, so one that was larger in the original comes out smaller; in PDF and DOC there is one size for all the formulas of the document.
 
 Underlined and struck-through text is not recognised, nor is bold inside table cells. At 100 DPI strokes are about one pixel wide: grey or coloured bold text can come out regular.
 
-## Layout and formulas
+## Layout models
 
-- **PP-DocLayoutV4** (default): the one PaddleOCR pairs with PaddleOCR-VL 1.8.
-- **PP-DocLayoutV3**: the previous version.
+The layout model finds the boxes and their kinds. It works once for each document, before the recognition, and is the same whatever model reads the text. If you change the OCR model in the second step the boxes stay as they are, with your corrections, and the comparison uses the same ones for every model.
 
-Both locate formulas, and the chosen OCR model transcribes them to LaTeX. If the transcription fails or is incomplete, the formula stays in the document as an image. PP-StructureV3 reads formulas too, because here it uses the PaddlePaddle engine: its documentation asks to disable them only with the onnxruntime engine.
+| Name for `LAYOUT_MODELS` | Model | Boxes found | Ink in the right box | Time | Charts and stamps | Reading order | Download |
+|---|---|---|---|---|---|---|---|
+| `pp-doclayoutv4` (default) | PP-DocLayoutV4 | **0.86** | **97%** | 0.8 s | yes | yes | 137 MB |
+| `pp-doclayoutv3` | PP-DocLayoutV3 | 0.84 | 96% | 1.1 s | yes | yes | 131 MB |
+| `pp-doclayoutv2` | PP-DocLayoutV2 | 0.84 | 95% | 0.9 s | yes | yes | 214 MB |
+| `pp-doclayout-plus-l` | PP-DocLayout_plus-L | 0.82 | 94% | 0.8 s | yes | no | 130 MB |
+| `doclayout-yolo` | DocLayout-YOLO | 0.82 | 94% | 0.9 s | no | no | 75 MB |
+| `docling-heron` | Docling Heron | 0.81 | 96% | 0.9 s | no | no | 171 MB |
+| `docling-heron-101` | Docling Heron 101 | 0.81 | 95% | 1.2 s | no | no | 307 MB |
+| `docling-egret-m` | Docling Egret M | 0.79 | 94% | **0.4 s** | no | no | 79 MB |
+| `tinylens-base` | Tinylens Base | 0.78 | 92% | 0.7 s | no | no | 84 MB |
+| `tinylens-small` | Tinylens Small | 0.76 | 92% | **0.4 s** | no | no | 46 MB |
+
+- **Boxes found** is the F1 score, from 0 to 1: how many of the boxes drawn by hand are found, and how many of those found are right. **Ink in the right box** is the share of the page content that ends in a box of its kind (text, table, formula or picture), however the text is divided: it is the one that matters most for not losing anything.
+- They were measured with this app on 48 pages in English picked at random from [OmniDocBench](https://huggingface.co/datasets/opendatalab/OmniDocBench): books, articles, newspapers, slides, exam papers. Differences of one or two hundredths mean little on so few pages. The time is for one page on 4 cores, on another computer than yours.
+- **Charts and stamps**: a model without these classes calls charts images. Stamps are recognised anyway by their shape and colour, with rules of the app, which also find the signatures: no model has a class for them.
+- **Reading order**: without one from the model, the app takes it from the position of the boxes and columns.
+- **Licences**: Apache 2.0, as declared by those who publish them. The file of DocLayout-YOLO also names AGPL-3.0 in its metadata: check it before distributing it.
+- **Origin**: the files come from the authors, except those of DocLayout-YOLO, Heron 101 and Egret M, converted to ONNX by others.
+
+Not in the list, among those we looked at: PP-DocLayout-M and S are faster, but on the same pages about a quarter of the content ended in no box or in one of the wrong kind; Surya has weights for non-commercial use only; docforensics-layout, which has a class for signatures, is AGPL-3.0 or commercial. To add one, see the comments in `app/bestocr/models.yaml`.
+
+Formulas are located by all of them, and the chosen OCR model transcribes them to LaTeX. If the transcription fails or is incomplete, the formula stays in the document as an image. PP-StructureV3 uses the same boxes and reads formulas too, because here it runs on the PaddlePaddle engine: its documentation asks to disable them only with the onnxruntime engine.
 
 ## Captions
 
@@ -99,7 +221,7 @@ If Jev-Vision has not been downloaded only the rule is used, and the app says so
 
 ### Decision models and Docker Model Runner
 
-llama.cpp serves decision models on a dedicated endpoint, `/v1/systemone`. DMR does not forward it: version 1.2.11 answers 404, and the route is not in the code as of 23 December 2026. For this reason the app queries Jev-Vision through the chat endpoint and reads the probability of each answer. Models that require that endpoint cannot be used, such as MiniCPM-OCR Jev, which compares scan, text and rebuilt page.
+llama.cpp serves decision models on a dedicated endpoint, `/v1/systemone`. DMR does not forward it: version 1.2.11 answers 404, and the route is not in the code as of 23 December 2026. For this reason the app queries Jev-Vision through the chat endpoint and reads the probability of each answer. MiniCPM-OCR Jev works only with that endpoint, so it runs outside DMR (see [The two JEV models](#the-two-jev-models)).
 
 To follow:
 
@@ -123,6 +245,8 @@ DMR gives each model a context of 4096 tokens, too few for tables and dense page
 
 To change it, edit `context` in `app/bestocr/models.yaml` and rebuild the image. A larger context uses more RAM.
 
+DMR would also keep every model in memory for five minutes after its last answer. At each run the app frees those it does not need, with `POST /engines/unload`: only the model that reads the text and the one that describes the pictures stay.
+
 To set it by hand, for example when using the model outside the app:
 
 ```bash
@@ -133,20 +257,36 @@ If DMR refuses the automatic call, the app goes on and shows a warning with the 
 
 ## Verification
 
-The main risk is losing a piece of the document. At the end of a run the app compares two images of the whole page: the deskewed original and the rebuilt page, rendered as in the PDF you download. Nothing is read again.
+The main risk is losing a piece of the document. When it is rebuilt the app compares two images of the whole page: the deskewed original and the rebuilt page, rendered as in the PDF you download. Nothing is read again.
 
-1. Descriptions and data extracted from charts are removed from the compared copy, because they are not in the original. They stay in the downloaded files.
+1. Descriptions are removed from the compared copy, because they are not in the original. They stay in the downloaded files.
 2. Outside the boxes, any group of ink in the original is a missing piece. Specks, lone lines and page frames are ignored.
 3. For each box, the amount of ink in the original is compared with the ink of the same block in the rebuilt page. Position does not matter, because a paragraph may wrap differently.
+4. A text with much more ink than the original, or a box inside another one, whose content would appear twice, is a piece in excess.
+5. Words that a model wrote on its own are pieces in excess too (see [Words added by a model](#words-added-by-a-model)).
 
-The **Verifica** tab shows the missing pieces, cut out from the original and numbered on it, then the two pages side by side or overlaid. The type buttons leave some boxes out: after choosing, press **Ricalcola con questi riquadri** (recompute).
+The **Verifica** step shows these pieces, cut out and numbered on the original, then the two pages side by side or overlaid. The type buttons leave some boxes out: after choosing, press **Ricalcola con questi riquadri** (recompute).
 
-- **Content found**: share of the original ink that is also in the rebuilt page.
-- **Missing pieces**: how many parts of the original are absent, wholly or in part.
+- **Fidelity**: content found × similar layout. It is the value beside every page; the one of the document is their mean.
+- **Content found**: share of the original ink that is also in the rebuilt page. Pieces in excess lower it.
+- **Missing and extra pieces**: how many parts of the original are absent, wholly or in part, and how many are repeated or too long.
 - **Similar layout**: how much the ink falls in the same areas of the sheet, with a tolerance of about 2.5 mm on an A4.
 - **CER and WER**: percentage of wrong characters (*Character Error Rate*) and words (*Word Error Rate*). They are the real error, computed only if you paste the correct text.
 
-A box is reported when it has lost about 15-20% of its text (25% if it has up to three lines), 35% of a table, or 60% of a formula or picture. Smaller losses, such as a few words in a paragraph or one row of a large table, are not seen. The comparison does not say whether the words are right: for that see `ocr` below.
+Apart from added words, a box is reported when it has lost about 15-20% of its text (25% if it has up to three lines), 35% of a table, or 60% of a formula or picture, and when it has about 35% more text. Smaller losses, such as a few words in a paragraph or one row of a large table, are not seen. The comparison does not say whether the words are right: for that see `ocr` below.
+
+### Words added by a model
+
+A language model can write words that are not on the sheet: a sentence, a row of a table, a "not". The words of each text and table are compared with the quick reading that PP-OCRv6 made to find the boxes, already there before the OCR starts. What has no match is shown in the **Verifica** step, marked in the rebuilt page, and in red in the **Altri modelli** step.
+
+These words are reported and stay in the document, because the quick reading can be wrong: only you, looking at the original, can be certain. Nothing is reported when:
+
+- the added part is shorter than three letters or digits;
+- the box has ink that the quick reading skipped, so the words may really be there;
+- the quick reading of the box is not confident, as with handwriting;
+- the box is a formula, a stamp or a picture. Formulas read differently by two models still stand out in the last step.
+
+Measured on 402 texts and 16 tables read by the five models, all synthetic pages: single words, short phrases, rows and cells added on purpose were always found, a whole sentence in 401 cases out of 402. The 801 boxes as the models had read them gave no false alarm.
 
 ### Checking the words too
 
@@ -154,22 +294,47 @@ A box is reported when it has lost about 15-20% of its text (25% if it has up to
 
 - `image` (default): no other check.
 - `ocr`: PP-OCRv6 also reads both images, and the two readings are compared character by character. It finds misread words. If the reader misreads the original it can report a difference that does not exist, and if the model and the reader make the same mistake the difference is not seen: this is more likely with PP-StructureV3, which belongs to the same family.
-- `jev`: the decision model looks at each text box in the original and in the result and says whether the text is the same. The interface shows one more metric and, in the **Verifica** tab, the list of boxes to check.
+- `jev`: a decision model (JEV) looks at each box in the original and in the result and says whether they hold the same text. The interface shows one more metric and, in the **Verifica** step, the list of boxes to check. It says whether a box differs, not where, so it is a second opinion and not a replacement.
 
-Measured on 54 pairs of boxes, in Italian and Polish, 36 of them altered on purpose (one character changed or one word removed):
+`ocr` found all the 36 boxes altered on purpose out of 54, in Italian and Polish, in about 4 seconds per page. The JEV models take some seconds per box. Asking them about a whole page at once does not work: at that scale letters are too small.
 
-| | Alterations found | Time |
+### The two JEV models
+
+| | Jev-Vision 2B | MiniCPM-OCR Jev |
 |---|---|---|
-| `ocr` | 36 of 36 | about 4 seconds per page |
-| `jev` (Jev-Vision 2B) | 32 of 36 | about 5 seconds per box |
+| Made for | any question with a list of answers | one question: is this the right transcription? |
+| Used here for | captions, and `SIMILARITY_METHOD=jev` | `SIMILARITY_METHOD=jev` only: it cannot find captions |
+| What it sees | the original and the rebuilt box, as one image | the original, the text and the rebuilt box |
+| Formulas | not asked | yes |
+| Runs in | Docker Model Runner | a container of its own, about 3.4 GB of RAM |
+| Licence | "mixed-source-research" | Apache 2.0 |
+| Languages declared | English | English and Chinese |
+| Alterations found | 34 of 42 | **41 of 42** |
+| one character or digit changed | 12 of 14 | 13 of 14 |
+| one word or cell removed | 8 of 14 | 14 of 14 |
+| one word or row added | 14 of 14 | 14 of 14 |
+| Right boxes reported by mistake | 2 of 14 | **0 of 14** |
+| AUROC: 100 is perfect, 50 is chance | 90.6 | **98.5** |
+| Time for each box, median on 4 cores | about 6 seconds | about 4 seconds |
 
-JEV did not flag any of the 18 unaltered boxes. It says whether a box differs, not where, so it is a second opinion and not a replacement. Asking about a whole page at once does not work: at that scale letters are too small. The threshold was chosen on synthetic pages similar to these, so results on real documents may differ.
+Both saw the same 56 pairs: 14 boxes of synthetic pages (11 texts in Italian, one in Polish, a table and a formula), each right and altered in three ways. The probability below which a box is reported is 0.4 for Jev-Vision and 0.8 for MiniCPM-OCR Jev. The second was chosen on these same pairs: at 0.5 it finds 39 of 42, still without mistakes. On a three-page document read correctly it reported none of the 60 boxes, in about 5 minutes. It is a small trial, so results on real documents may differ. The alteration it missed is an *i* turned into a *j* under the sum of a formula.
+
+To use MiniCPM-OCR Jev, write in `.env`:
+
+```bash
+SIMILARITY_METHOD=jev
+COMPOSE_PROFILES=jev
+SIMILARITY_MODEL=openbmb/MiniCPM-OCR-Jev-gguf:Q4_K_M
+```
+
+then run `docker compose up -d`. The container downloads the model at the first start (1.9 GB) and keeps it in the `jev` volume. Until it is ready the check is skipped, and the app says so. `Q8_0` instead of `Q4_K_M` is the larger version of the same model, not tried here.
 
 ## Other metrics
 
 - **Words as in the PDF**: comparison with the text already in the PDF, if any.
 - **Generation speed**: measured by llama.cpp, without the time spent reading the image.
 - **Layout confidence**: mean of the detector scores.
+- **Blocks already read**: boxes left as they were, taken from a previous reading by the same model. They take no time.
 
 The first use of a model includes loading it into memory: to compare times, repeat the run.
 
@@ -182,10 +347,14 @@ Copy `.env.example` to `.env`, change only what you need, then run `docker compo
 | `PORT` | `8080` | port of the app |
 | `BIND` | `127.0.0.1` | address it listens on |
 | `THREADS` | `4` | threads used by the models |
-| `LAYOUT` | `v4` | initial layout, `v4` or `v3` |
-| `DESCRIPTOR_MODEL` | Qwen3-VL 2B | another DMR vision model, for example `ai/qwen3-vl:4B-UD-Q4_K_XL` |
+| `LAYOUT_MODELS` | all the [layout models](#layout-models) | models that can find the boxes, separated by commas (see [Choosing the models](#choosing-the-models)) |
+| `OCR_MODELS` | the five of the table above | models that can read the text, separated by commas |
+| `DESCRIPTION_MODELS` | Qwen3-VL 2B, Qwen3-VL 4B | models that can write the descriptions, separated by commas |
 | `DECISION_MODEL` | Jev-Vision 2B | another model to recognise captions |
 | `SIMILARITY_METHOD` | `image` | `ocr` or `jev` add a check on the words to the verification |
+| `SIMILARITY_MODEL` | empty: `DECISION_MODEL` | MiniCPM-OCR Jev for `jev`, together with `COMPOSE_PROFILES` |
+| `COMPOSE_PROFILES` | empty | `jev` starts the container of MiniCPM-OCR Jev |
+| `SIMILARITY_URL` | `http://jev:8002` | address of its llama.cpp server |
 | `DMR_URL` | port 12434 of the host | address of Model Runner |
 | `FORMULA_MODEL` | `PP-FormulaNet_plus-S` | formula model of PP-StructureV3 |
 
@@ -195,7 +364,7 @@ A variable with the same name already set in the shell wins over the `.env` file
 
 The initial value is 150. Higher DPI help with small print. Scans are never enlarged, so the interface only shows the options that are useful for the uploaded file:
 
-- **PNG and JPG**: the resolution written in the file is used. If it is missing, or is a placeholder such as 72 or 96, it is estimated from an A4 sheet.
+- **PNG and JPG**: the resolution written in the file is used. If it is missing, or is a placeholder such as 72 or 96, it is estimated from the chosen sheet size.
 - **Scanned PDFs**: the image inside each page is measured, and the most detailed one counts.
 - **PDFs with visible text or no large image**: all options stay, because they have no resolution of their own.
 
@@ -206,15 +375,16 @@ It is chosen in the interface for each document: Italian (default) or Polish. It
 ## Known limits
 
 - Descriptions are generated and can contain errors, especially on charts and on the words of stamps: read them again.
-- Signatures are recognised with rules on the ink, because the detector has no class for them. Signatures over text can be missed.
+- Signatures are recognised with rules on the ink, because the layout models have no class for them. Signatures over text can be missed.
 - DOCX, DOC and PDF keep columns, sizes, alignment, colours and proportions, but only use fonts compatible with Arial or Times. Descriptions make the document longer, so it can take more pages than the original.
 - Columns nested in other columns are rebuilt one after the other.
-- Pages rotated by 90 or 180 degrees are not turned automatically.
+- Documents processed with a version older than the steps above cannot be opened: load them again.
 
 ## Troubleshooting
 
 - **Model Runner not connected**: check `curl http://localhost:12434/models`. If it answers there but not from the app, a firewall blocks the traffic from the Docker network to port 12434 of the host.
 - **PP-StructureV3 not reachable**: `docker compose logs structure`.
+- **MiniCPM-OCR Jev not reachable**: `docker compose logs jev`. At the first start it downloads the model.
 - **Delete the documents and models of the app**: `docker compose down -v`.
 
 ## Tests
@@ -233,7 +403,7 @@ Code, comments, API and documentation are in English.
 
 | Path | Content |
 |---|---|
-| `app/bestocr/` | web API (`main.py`), run queue (`engine.py`), layout, reconstruction, exports, verification |
+| `app/bestocr/` | web API (`main.py`), page preparation (`pages.py`), boxes (`boxes.py`), run queue (`engine.py`), reconstruction, exports, verification |
 | `app/static/` | interface, plain JavaScript modules without a build step |
 | `app/static/locales/` | texts shown to the user, one file per language |
 | `structure/` | PP-StructureV3 service |

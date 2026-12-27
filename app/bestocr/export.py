@@ -3,6 +3,7 @@ import copy
 import io
 import re
 import shutil
+import statistics
 import subprocess
 import tempfile
 import threading
@@ -14,13 +15,13 @@ from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_ALIGN_VERTICAL
 from docx.enum.text import WD_ALIGN_PARAGRAPH as AL, WD_BREAK, WD_LINE_SPACING
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
 from docx.shared import Pt, RGBColor
 from lxml import etree
 
 from . import config, formatting, imaging, recon, render, textfmt
-from .messages import AppError, text
+from .messages import AppError
 
 FONT, SERIF = "Liberation Sans", "Liberation Serif"
 ALIGN = {"left": AL.LEFT, "center": AL.CENTER, "right": AL.RIGHT, "justify": AL.JUSTIFY}
@@ -54,6 +55,18 @@ def equations(formulas):
     return out
 
 
+def _sized(eq, size):
+    """Copy of an equation with the given size, in points."""
+    eq, half = copy.deepcopy(eq), round(size * 2)
+    for r in eq.iter(M + "r"):
+        for old in r.findall(qn("w:rPr")):
+            r.remove(old)
+        look = parse_xml(f'<w:rPr {nsdecls("w")}><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:sz w:val="{half}"/><w:szCs w:val="{half}"/></w:rPr>')
+        math = r.find(M + "rPr")
+        r.insert(0 if math is None else 1, look)  # after the properties of the equation, if any
+    return eq
+
+
 def _clean(s):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", s)
 
@@ -63,6 +76,11 @@ def _shade(el, color):
     for k, v in (("val", "clear"), ("color", "auto"), ("fill", color.lstrip("#"))):
         shd.set(qn("w:" + k), v)
     el.append(shd)
+
+
+def _zoom(page):
+    """Word does not accept sheets larger than 22 inches."""
+    return min(1.0, 1580 * page["dpi"] / 72 / max(page["w"], page["h"]))
 
 
 def _run(p, text, size, bold=False, italic=False, color=None, font=None):
@@ -133,10 +151,12 @@ def _grid(doc, cols, k, left):
     return tb.rows[0].cells
 
 
-def _table(doc, t, width, size, row_h=None, font=None):
+def _table(doc, t, width, size, row_h=None, font=None, indent=0):
     n = textfmt.table_width(t)
     tb = doc.add_table(rows=len(t), cols=n)
     tb.style, tb.autofit = tb.part.document.styles["Table Grid"], False
+    # Word aligns the text of the first column, not the border, which would be out by the margin of a cell: 5.4 points.
+    tb._tbl.tblPr.find(qn("w:tblW")).addnext(parse_xml(f'<w:tblInd {nsdecls("w")} w:w="{round(20 * (indent + 5.4))}" w:type="dxa"/>'))
     need = [3.0] * n
     for r in t:
         for c in r:
@@ -250,7 +270,7 @@ def docx(run, rdir, bookmarks=False):
         img = cv2.imread(str(rdir / f"page-{page['n']}.png"))
         k = 72 / page["dpi"]
         W, H = page["w"] * k, page["h"] * k
-        zoom = min(1.0, 1580 / max(W, H))  # Word does not accept sheets larger than 22 inches
+        zoom = _zoom(page)
         k, W, H = k * zoom, W * zoom, H * zoom
         blocks = page["blocks"]
         x1 = min((b["bbox"][0] for b in blocks), default=0) * k
@@ -259,7 +279,7 @@ def docx(run, rdir, bookmarks=False):
         y2 = max((b["bbox"][3] for b in blocks), default=page["h"]) * k
         serif = SERIF if any((b.get("style") or {}).get("serif") for b in blocks) else FONT
         prev = kind = None
-        # Height added by descriptions and extracted data, recovered from the blank spaces that follow.
+        # Height added by descriptions, recovered from the blank spaces that follow.
         # It starts with a small advance if the content almost reaches the bottom of the sheet.
         debt = max(0, 30 - (H - y2))
         flow = recon.bands(blocks, page["w"], page["h"]) or [{"cols": [], "y1": 0, "y2": 0}]
@@ -337,8 +357,6 @@ def _extra(b, width):
     h = 0
     if render.needs_crop(b):
         h += 2
-        if b.get("table"):
-            h += 14 + 12 * len(b["table"])
     if b.get("description"):
         h += 7 + 10 * (1 + len(b["description"]) * 4 // max(40, int(width)))
     return h
@@ -354,16 +372,10 @@ def _block(doc, b, img, k, zoom, gap, span, eqs, serif, lists):
         pic = p.add_run().add_picture(imaging.pil_png(imaging.crop(img, b["bbox"], pad)), width=Pt(min(width, (x2 - x1) * k)))
         for side in "TBLR":  # without these LibreOffice adds 9 points of margin
             pic._inline.set("dist" + side, "0")
-        if b.get("table"):
-            _run(_fmt(doc.add_paragraph(), 2, 2), text("document.chart_data"), 8, italic=True, color="#555555")
-            _table(doc, b["table"], width, 8)
-            if not b.get("description"):
-                _spacer(doc, 1)  # a cell must end with a paragraph
     elif kind == "table":
         if gap > 1:
             _spacer(doc, gap)
-        size = min(12, max(6, (y2 - y1) * k / max(1, len(b["table"])) * 0.5))
-        _table(doc, b["table"], (x2 - x1) * k, round(size * 2) / 2, (y2 - y1) * k / len(b["table"]), serif)
+        _table(doc, b["table"], (x2 - x1) * k, max(4, st.get("size", 10) * zoom), (y2 - y1) * k / len(b["table"]), serif, max(0, x1 - span[0]) * k)
         if not b.get("description"):
             _spacer(doc, 1)  # keeps two adjacent tables from merging
     elif kind == "formula":
@@ -372,7 +384,7 @@ def _block(doc, b, img, k, zoom, gap, span, eqs, serif, lists):
         eq = eqs.get(b["text"])
         if eq is not None:
             box = OxmlElement("m:oMathPara")
-            box.append(copy.deepcopy(eq))
+            box.append(_sized(eq, st.get("size", 11) * zoom))
             p._p.append(box)
         else:
             _run(p, b["text"], 11)
@@ -403,7 +415,7 @@ def _block(doc, b, img, k, zoom, gap, span, eqs, serif, lists):
             for t, style in q["runs"]:
                 for what, c in textfmt.inline(t):
                     if what == "math" and c in eqs:
-                        p._p.append(copy.deepcopy(eqs[c]))
+                        p._p.append(_sized(eqs[c], size))
                     else:
                         _run(p, c, size, "b" in style, "i" in style, st.get("color"), serif)
     if b.get("description"):
@@ -412,11 +424,20 @@ def _block(doc, b, img, k, zoom, gap, span, eqs, serif, lists):
         _run(p, b["description"], 8, color="#444444")
 
 
-def office(data, fmt):
-    """Converts the DOCX with LibreOffice, using a temporary profile, one conversion at a time."""
+# LibreOffice ignores the size of the equations in a DOCX: it only has one for the whole document, in its settings.
+MATH_SIZE = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Math/StandardFormat">
+<prop oor:name="BaseSize" oor:op="fuse"><value>%d</value></prop></item></oor:items>"""
+
+
+def office(data, fmt, pages):
+    """Converts the DOCX made from the pages with LibreOffice, using a temporary profile, one conversion at a time."""
     flt = {"pdf": 'pdf:writer_pdf_Export:{"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}', "doc": "doc:MS Word 97"}[fmt]
     with _office, tempfile.TemporaryDirectory() as d:
         (Path(d) / "document.docx").write_bytes(data)
+        (Path(d) / "profile/user").mkdir(parents=True)
+        size = statistics.median([recon.body_size(p["blocks"]) * _zoom(p) for p in pages] or [11])
+        (Path(d) / "profile/user/registrymodifications.xcu").write_text(MATH_SIZE % max(4, round(size)), "utf-8")
         try:
             p = subprocess.run(["soffice", f"-env:UserInstallation=file://{d}/profile", "--headless", "--convert-to", flt,
                                 "--outdir", d, f"{d}/document.docx"], capture_output=True, timeout=240)

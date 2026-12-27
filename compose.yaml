@@ -11,10 +11,13 @@ services:
     environment:
       DMR_URL: ${DMR_URL:-http://model-runner.docker.internal:12434}
       THREADS: ${THREADS:-4}
-      LAYOUT: ${LAYOUT:-v4}
-      DESCRIPTOR_MODEL: ${DESCRIPTOR_MODEL:-}
+      LAYOUT_MODELS: ${LAYOUT_MODELS:-}
+      OCR_MODELS: ${OCR_MODELS:-}
+      DESCRIPTION_MODELS: ${DESCRIPTION_MODELS:-}
       DECISION_MODEL: ${DECISION_MODEL:-}
       SIMILARITY_METHOD: ${SIMILARITY_METHOD:-image}
+      SIMILARITY_MODEL: ${SIMILARITY_MODEL:-}
+      SIMILARITY_URL: ${SIMILARITY_URL:-http://jev:8002}
     extra_hosts:
       # With Docker Engine on Linux, DMR listens on port 12434 of the host.
       - "model-runner.docker.internal:host-gateway"
@@ -31,6 +34,22 @@ services:
     volumes:
       - paddlex:/home/bestocr/.paddlex
 
+  # Started only with COMPOSE_PROFILES=jev: MiniCPM-OCR Jev for the check of the words. Docker Model Runner cannot serve it, because it
+  # does not forward /v1/systemone, but its image contains a llama.cpp that has it. The model is downloaded at the first start.
+  jev:
+    profiles: [jev]
+    image: docker/model-runner:v1.2.11
+    restart: unless-stopped
+    user: root
+    entrypoint: ["/app/llama-server"]
+    command: ["-hf", "${SIMILARITY_MODEL:-openbmb/MiniCPM-OCR-Jev-gguf:Q4_K_M}", "--ctx-size", "8192", "--parallel", "1", "--threads", "${THREADS:-4}", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      LLAMA_CACHE: /cache
+      HF_HOME: /cache
+    volumes:
+      - jev:/cache
+
 volumes:
   data:
   paddlex:
+  jev:

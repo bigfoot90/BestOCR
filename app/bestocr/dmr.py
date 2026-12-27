@@ -110,6 +110,14 @@ def configure(spec, tries=5):
                command=f"docker model configure --context-size {spec['context']} {spec['ref']}")
 
 
+def unload(refs):
+    """Frees the memory of these models. DMR would keep each of them for five minutes after its last answer."""
+    try:
+        httpx.post(config.DMR_URL + "/engines/unload", json={"models": refs}, timeout=60, trust_env=False)
+    except httpx.HTTPError:
+        pass  # they leave the memory by themselves, later
+
+
 def fit_pixels(img, lo, hi):
     h, w = img.shape[:2]
     n = h * w
@@ -126,7 +134,7 @@ def looping(t):
     return len(tail) >= 240 and re.search(r"(.{2,60}?)\1{9,}$", tail, re.S) is not None
 
 
-def _data_url(spec, img):
+def data_url(spec, img):
     ok, png = cv2.imencode(".png", fit_pixels(img, *spec["pixels"]))
     if not ok:
         raise ModelError("crop_not_encodable")
@@ -138,7 +146,7 @@ def choose(spec, img, system, prompt, letters):
     body = {"model": spec["ref"], "temperature": 0, "max_tokens": 3, "logprobs": True, "top_logprobs": 20,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": [
-                {"type": "image_url", "image_url": {"url": _data_url(spec, img)}}, {"type": "text", "text": prompt}]}]}
+                {"type": "image_url", "image_url": {"url": data_url(spec, img)}}, {"type": "text", "text": prompt}]}]}
     try:
         r = httpx.post(config.DMR_URL + "/engines/llama.cpp/v1/chat/completions", json=body, timeout=300, trust_env=False)
         if r.status_code >= 400:
@@ -161,7 +169,7 @@ def choose(spec, img, system, prompt, letters):
 
 def chat(spec, img, prompt, max_tokens=2048, cancelled=lambda: False, stop_loops=True):
     """Returns the text and the real measures of a request."""
-    url = _data_url(spec, img)
+    url = data_url(spec, img)
     body = {
         "model": spec["ref"], "temperature": 0, "max_tokens": max_tokens, "stream": True,
         "stream_options": {"include_usage": True},

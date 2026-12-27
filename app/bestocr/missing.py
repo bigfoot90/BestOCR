@@ -1,4 +1,4 @@
-"""Pieces of the original that are not in the rebuilt page. It compares ink only: nothing is read.
+"""Pieces of the original that are not in the rebuilt page, or are there in excess. It compares ink only: nothing is read.
 
 Outside the boxes every group of ink is a missing piece. Inside a box the amount of ink is compared with the rebuilt block,
 because a paragraph may wrap differently and its ink never falls on the same pixels.
@@ -9,19 +9,26 @@ import cv2
 import numpy as np
 
 from . import config
+from .layout import inside
 
 # Least share of ink a rebuilt block must have. Pictures, tables and formulas may be drawn at another size or without borders.
 SHORT, LONG, TABLE, DRAWN = 0.75, 0.87, 0.65, 0.4
+EXTRA = 1.35  # a rebuilt text with more ink than this has something that the original does not have
+
+
+def unruled(ink, dpi):
+    """Ink without ruling lines."""
+    full = ink.astype(np.uint8)
+    m, side = full.copy(), max(3, int(0.6 * dpi))
+    for k in ((1, side), (side, 1)):  # both looked for in the whole ink: where they cross, one would break the other
+        lines = cv2.morphologyEx(full, cv2.MORPH_OPEN, np.ones(k, np.uint8))
+        m[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 0] = 0
+    return m
 
 
 def _spread(ink, dpi):
     """Ink without ruling lines, widened to fill the letters: it depends on the length of the text and not on its weight."""
-    m = ink.astype(np.uint8)
-    side = max(3, int(0.6 * dpi))
-    for k in ((1, side), (side, 1)):
-        lines = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones(k, np.uint8))
-        m[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 0] = 0
-    return cv2.dilate(m, np.ones((1, max(3, int(0.06 * dpi))), np.uint8))
+    return cv2.dilate(unruled(ink, dpi), np.ones((1, max(3, int(0.06 * dpi))), np.uint8))
 
 
 def _area(m, box, pad=0):
@@ -66,10 +73,24 @@ def _room(boxes, i, width):
     return [min(x1, left), y1, max(x2, right), y2]
 
 
-def find(original, rebuilt, blocks, boxes, dpi, hidden=()):
-    """Missing pieces, and share of the original found in the rebuilt page. boxes: {block id: box in the rebuilt page}."""
+def twice(blocks, areas=None):
+    """Blocks whose content is also in another block: {id of the inner one: id of the other}. areas: what was read of each one."""
+    areas = areas or {b["id"]: b["bbox"] for b in blocks}
+    out = {}
+    for b in blocks:
+        for o in blocks:
+            if o is not b and b["type"] not in config.VISUAL and o["id"] not in out and inside(areas[b["id"]], areas[o["id"]]) > 0.7:
+                out[b["id"]] = o["id"]
+    return out
+
+
+def find(original, rebuilt, blocks, boxes, dpi, hidden=(), areas=None, added=None):
+    """Missing and extra pieces, and how much of the content is right, from 0 to 1.
+
+    boxes: {block id: box in the rebuilt page}. areas: {block id: part of the original that was read}, the whole box if not given.
+    added: words written by the model on its own, as found by additions.find."""
     a, b = _spread(original, dpi), _spread(rebuilt, dpi)
-    pieces, total, lost, shares = [], 0, 0, {}
+    pieces, total, lost, more, shares = [], 0, 0, 0, {}
     for k in blocks:
         if k["type"] in hidden or not (area := _area(a, k["bbox"], 4)):
             continue
@@ -87,12 +108,20 @@ def find(original, rebuilt, blocks, boxes, dpi, hidden=()):
             continue
         area, share = shares[k["id"]]
         drawn, long = k["type"] in config.DESCRIBED, k["bbox"][3] - k["bbox"][1] > 3.2 * (k.get("style") or {}).get("size", 11) * dpi / 72
-        share = min(1.0, share if drawn else share / usual)
-        if share < (TABLE if k["type"] == "table" else DRAWN if drawn else LONG if long else SHORT):
+        share = share if drawn else share / usual
+        own = (added or {}).get(k["id"])
+        if own or k["type"] not in config.DESCRIBED and share > EXTRA:
+            size = max(share if k["type"] not in config.DESCRIBED else 1, 1 + own["share"] if own else 1)
+            pieces.append({"block": k["id"], "bbox": [int(v) for v in k["bbox"]], "extra": round(size, 2), **({"added": own["added"]} if own else {})})
+            more += area * (size - 1)
+        elif share < (TABLE if k["type"] == "table" else DRAWN if drawn else LONG if long else SHORT):
             pieces.append({"block": k["id"], "bbox": [int(v) for v in k["bbox"]], "found": round(share, 2)})
             lost += area * (1 - share)
+    for i, other in twice([k for k in blocks if k["id"] in shares], areas).items():
+        pieces.append({"block": i, "bbox": [int(v) for v in next(k["bbox"] for k in blocks if k["id"] == i)], "extra": 2, "with": other})
+        more += shares[i][0]
     for box in outside(original, blocks, dpi):
         area = max(1, _area(a, box))
         pieces.append({"block": None, "bbox": box, "found": 0})
         total, lost = total + area, lost + area
-    return sorted(pieces, key=lambda p: (p["bbox"][1], p["bbox"][0])), round(1 - lost / total, 4) if total else None
+    return sorted(pieces, key=lambda p: (p["bbox"][1], p["bbox"][0])), round((total - lost) / (total + more), 4) if total else None

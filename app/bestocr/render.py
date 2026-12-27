@@ -1,5 +1,6 @@
 """Markdown and formatted HTML outputs."""
 import html
+import json
 
 from . import config, formatting, recon, textfmt
 from .messages import text
@@ -12,17 +13,17 @@ def label(b):
 
 
 def markdown(run, images="images/"):
-    out = []
-    for i, p in enumerate(run["pages"]):
-        listed = False
-        if i:
-            out.append("---")
+    return "\n\n---\n\n".join(markdown_pages(run, images)) + "\n"
+
+
+def markdown_pages(run, images="images/"):
+    pages = []
+    for p in run["pages"]:
+        out, listed = [], False
         for b in p["blocks"]:
             t = b["text"].strip()
             if b["type"] in config.VISUAL:
                 out.append(f"![{label(b)}]({images}{b['id']}.png)")
-                if b.get("table"):
-                    out.append(f"**{text('document.chart_data')}**\n\n" + textfmt.table_md(b["table"]))
             elif b["type"] == "table":
                 out.append(textfmt.table_md(b["table"]) if b.get("table") else f"![{label(b)}]({images}{b['id']}.png)")
             elif b["type"] == "formula":
@@ -46,7 +47,8 @@ def markdown(run, images="images/"):
                 out.append(f"> {b['description']}")
             elif b.get("desc_pending"):
                 out.append(f"> *{text('document.description_pending')}*")
-    return "\n\n".join(out) + "\n"
+        pages.append("\n\n".join(out))
+    return pages
 
 
 def _md_runs(runs):
@@ -111,7 +113,7 @@ def page_html(page, crop_url):
     """Page with the proportions of the original: font sizes and columns scale with the sheet.
 
     data-y and data-h are the position and height in the original, as a percentage of the width:
-    the interface uses them to keep every block at its height."""
+    the interface uses them to keep every block at its height. data-added lists the words that the original does not seem to have."""
     W, H, wpt = page["w"], page["h"], page["w"] / page["dpi"] * 72
     if not page["blocks"]:
         return f'<p class="empty">{esc(text("document.empty_page"))}</p>'
@@ -120,7 +122,7 @@ def page_html(page, crop_url):
     cq = lambda px: f"{100 * px / W:.2f}cqw"
     out = [f'<div class="page-body" style="padding:{cq(min(b["bbox"][1] for b in page["blocks"]))} '
            f'{cq(max(0, W - right))} {cq(W * 0.01)} {cq(left)};min-height:{cq(H)}">']
-    prev = None
+    prev, added = None, {m["block"]: m["added"] for m in (page.get("compare") or {}).get("missing", []) if m.get("added")}
     for f in recon.bands(page["blocks"], W, H):
         gap = max(0, f["y1"] - prev) if prev is not None else 0
         prev, cols = f["y2"], recon.widen(f, right, W)
@@ -136,29 +138,25 @@ def page_html(page, crop_url):
             y = f["y1"]
             for b in c["blocks"]:
                 out.append(_block_html(b, max(0, b["bbox"][1] - y), W, wpt, cq, crop_url,
-                                       (left, right) if len(cols) == 1 else (c["x1"], c["x2"])))
+                                       (left, right) if len(cols) == 1 else (c["x1"], c["x2"]), added.get(b["id"])))
                 y = b["bbox"][3]
             out.append("</div>")
         out.append("</div>")
     return "".join(out) + "</div>"
 
 
-def _block_html(b, gap, W, wpt, cq, crop_url, col):
+def _block_html(b, gap, W, wpt, cq, crop_url, col, added):
     top, st = f"margin-top:{cq(gap)};", b.get("style") or {}
     x1, y1, x2, y2 = b["bbox"]
+    font = f'font-size:{100 * st.get("size", 10) / wpt:.2f}cqw;' + ("font-family:'Liberation Serif','Times New Roman',serif;" if st.get("serif") else "")
     if needs_crop(b):
         body = f'<img src="{crop_url}{b["id"]}.png" alt="{esc(label(b))}" style="width:{cq(x2 - x1)};aspect-ratio:{x2 - x1:.0f}/{y2 - y1:.0f};margin-left:{cq(x1 - col[0])}">'
-        if b.get("table"):
-            body += '<p class="extracted">' + esc(text("document.chart_data")) + '</p>' + textfmt.table_html(b["table"])
     elif b["type"] == "table":
-        size = min(12, max(6, (y2 - y1) / max(1, len(b["table"])) / W * wpt * 0.5))
-        body = f'<div style="font-size:{100 * size / wpt:.2f}cqw;--row:{cq((y2 - y1) / len(b["table"]))}">{textfmt.table_html(b["table"])}</div>'
+        body = f'<div style="{font}--row:{cq((y2 - y1) / len(b["table"]))}">{textfmt.table_html(b["table"])}</div>'
     elif b["type"] == "formula":
-        body = f'<div class="tex display">{esc(b["text"])}</div>'
+        body = f'<div class="tex display" style="{font}">{esc(b["text"])}</div>'
     else:
-        css = f'font-size:{100 * st.get("size", 10) / wpt:.2f}cqw;'
-        if st.get("serif"):
-            css += "font-family:'Liberation Serif','Times New Roman',serif;"
+        css = font
         css += f'line-height:{100 * st["leading"] / wpt:.2f}cqw;' if st.get("leading") else "line-height:1.15;"
         if st.get("color"):
             css += f'color:{st["color"]};'
@@ -178,4 +176,5 @@ def _block_html(b, gap, W, wpt, cq, crop_url, col):
         body += f'<p class="description">{esc(b["description"])}</p>'
     elif b.get("desc_pending"):
         body += f'<p class="description pending"><i class="spinner"></i>{esc(text("document.description_pending"))}</p>'
-    return f'<div class="doc-block" data-id="{b["id"]}" data-y="{100 * y1 / W:.2f}" data-h="{100 * (y2 - y1) / W:.2f}" style="{top}">{body}</div>'
+    data = f' data-added="{esc(json.dumps(added))}"' if added else ""
+    return f'<div class="doc-block" data-id="{b["id"]}"{data} data-y="{100 * y1 / W:.2f}" data-h="{100 * (y2 - y1) / W:.2f}" style="{top}">{body}</div>'

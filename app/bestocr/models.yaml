@@ -1,14 +1,17 @@
 # Model registry. Entries are interchangeable: only this configuration changes.
 #
+# id         short name for OCR_MODELS. A DMR reference that contains it, such as another quantization, takes the same settings
+# kind       vision or pipeline: only the group in the interface
 # engine     dmr       -> Docker Model Runner (llama.cpp, GGUF files); the app crops the regions
 #            structure -> separate Python service with PaddlePaddle (whole page)
 # ref        model reference to pull
-# prompt     official text for each region type; without "chart", charts are not converted
+# prompt     official text for each region type; charts have none, because the numbers a model takes from the bars are not in the original
 # context    context tokens requested from DMR (its default value is lower)
 # pixels     minimum and maximum number of pixels of the crop sent to the model
 models:
   - id: paddleocr-vl
     name: PaddleOCR-VL 1.8
+    kind: vision
     engine: dmr
     ref: hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF
     size_gb: 1.82
@@ -18,13 +21,14 @@ models:
       text: "OCR:"
       table: "Table Recognition:"
       formula: "Formula Recognition:"
-      chart: "Chart Recognition:"
       stamp: "Seal Recognition:"
   - id: pp-structurev3
     name: PP-StructureV3
+    kind: pipeline
     engine: structure
   - id: xiaomi-ocr-0
     name: Xiaomi-OCR-0
+    kind: vision
     engine: dmr
     ref: hf.co/prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K
     size_gb: 0.84
@@ -38,6 +42,7 @@ models:
       stamp: "Extract the text in the image."
   - id: glm-ocr
     name: GLM-OCR
+    kind: vision
     engine: dmr
     ref: ai/glm-ocr:q8_0
     size_gb: 1.43
@@ -50,6 +55,7 @@ models:
       stamp: "Text Recognition:"
   - id: minicpm-ocr
     name: MiniCPM-OCR 1.0
+    kind: vision
     engine: dmr
     ref: hf.co/openbmb/MiniCPM-OCR-1.0-gguf:Q8_0
     size_gb: 1.71
@@ -60,22 +66,152 @@ models:
       text: "Text Recognition:"
       table: "Table Recognition:"
       formula: "Formula Recognition:"
-      chart: "Chart to Table:"
       stamp: "Seal Recognition:"
 
-# OCR models transcribe, they do not describe pictures: a general vision model is needed.
+# Settings of a model of OCR_MODELS that matches none of the above. The requests are generic, because its official ones are not known.
+unlisted:
+  kind: vision
+  engine: dmr
+  context: 8192
+  pixels: [65536, 1003520]
+  no_thinking: true
+  prompt:
+    text: "Transcribe the text in the image exactly as it is written, in its language. Answer with the text only."
+    table: "Transcribe the table in the image as an HTML table. Answer with the table only."
+    formula: "Transcribe the formula in the image to LaTeX. Answer with the formula only."
+    stamp: "Transcribe the words written in the stamp. Answer with the words only."
+
+# Layout models: they find the boxes, on onnxruntime inside the app, whatever model reads them. The first one is chosen at start.
+# LAYOUT_MODELS replaces the list with some of these names. To add one, write it here with its:
+#
+# family     how it is asked and how it answers: paddle, docling, dfine or yolo (see Detector in layout.py)
+# ordered    it also gives the reading order; for the others it comes from the position of the boxes
+# url        ONNX file at a fixed version, with its sha256 and its size
+# side       side in pixels of the image it receives
+# score      boxes with a lower confidence are left out
+# labels     its classes in its order, named as in LABELS in config.py. null: ignored. margin: header or footer, depending on the position
+layouts:
+  - id: pp-doclayoutv4
+    name: PP-DocLayoutV4
+    family: paddle
+    ordered: true
+    url: https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c/inference.onnx
+    sha256: 47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75
+    size_mb: 137
+    side: 800
+    score: 0.35
+    labels: [abstract, algorithm, aside_text, chart, content, display_formula, doc_title, figure_title, footer, footer_image, footnote, formula_number, header, header_image, image, inline_formula, number, paragraph_title, reference, reference_content, seal, table, text, vertical_text, vision_footnote]
+  - id: pp-doclayoutv3
+    name: PP-DocLayoutV3
+    family: paddle
+    ordered: true
+    url: https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/resolve/46bbdf188bb0a772c08aed74882ce7e51a8f1ea6/inference.onnx
+    sha256: 45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba
+    size_mb: 131
+    side: 800
+    score: 0.35
+    labels: [abstract, algorithm, aside_text, chart, content, display_formula, doc_title, figure_title, footer, footer_image, footnote, formula_number, header, header_image, image, inline_formula, number, paragraph_title, reference, reference_content, seal, table, text, vertical_text, vision_footnote]
+  - id: pp-doclayoutv2
+    name: PP-DocLayoutV2
+    family: paddle
+    ordered: true
+    url: https://huggingface.co/PaddlePaddle/PP-DocLayoutV2_onnx/resolve/7d44592493df02e28110d99de8ca4b1fbc7309bd/inference.onnx
+    sha256: cd540dc296ff3115fe78efa65b68501e6a8dc74b198acc9834a725ffaa095aac
+    size_mb: 214
+    side: 800
+    score: 0.5
+    labels: [abstract, algorithm, aside_text, chart, content, display_formula, doc_title, figure_title, footer, footer_image, footnote, formula_number, header, header_image, image, inline_formula, number, paragraph_title, reference, reference_content, seal, table, text, vertical_text, vision_footnote]
+  - id: pp-doclayout-plus-l
+    name: PP-DocLayout_plus-L
+    family: paddle
+    url: https://huggingface.co/PaddlePaddle/PP-DocLayout_plus-L_onnx/resolve/feb74619326f634e0e883218598096a3733ad9f7/inference.onnx
+    sha256: 77afb2caa74dd13240d087d2eced91d7fcd2caebd16006a0a66162fc8707ff0e
+    size_mb: 130
+    side: 800
+    score: 0.5
+    labels: [paragraph_title, image, text, number, abstract, content, figure_title, formula, table, reference, doc_title, footnote, header, algorithm, footer, seal, chart, formula_number, aside_text, reference_content]
+  - id: doclayout-yolo
+    name: DocLayout-YOLO
+    family: yolo
+    url: https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/ee7c3d744e5c47c58e267044ac825f95abe69653/doclayout_yolo_docstructbench_imgsz1024.onnx
+    sha256: fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21
+    size_mb: 75
+    side: 1024
+    score: 0.25
+    labels: [paragraph_title, text, margin, image, figure_title, table, table_title, vision_footnote, display_formula, formula_number]
+  - id: docling-heron
+    name: Docling Heron
+    family: docling
+    url: https://huggingface.co/docling-project/docling-layout-heron-onnx/resolve/40bde044036bb181c130ddf6c51792187268748f/model.onnx
+    sha256: 59c81a3a2923042d85034ffc487f8f47e4854117e879aef89b2b9f728fb4922a
+    size_mb: 171
+    side: 640
+    score: 0.45
+    labels: [figure_title, footnote, formula, text, footer, header, image, paragraph_title, table, text, doc_title, content, algorithm, null, null, null, null]
+  - id: docling-heron-101
+    name: Docling Heron 101
+    family: docling
+    url: https://huggingface.co/m92/docling-layout-heron-101-onnx/resolve/121dadf128ee9af0cb0e2a26d68a10502700262e/model.onnx
+    sha256: 272f6d88ee73b3296667ebc3626614c23f1005d4d2fd94ddba703fdb3d77a348
+    size_mb: 307
+    side: 640
+    score: 0.45
+    labels: [figure_title, footnote, formula, text, footer, header, image, paragraph_title, table, text, doc_title, content, algorithm, null, null, null, null]
+  - id: docling-egret-m
+    name: Docling Egret M
+    family: docling
+    url: https://huggingface.co/m92/docling-layout-egret-medium-onnx/resolve/fc2ef62c4564035918555778d1152d20ae19611c/model.onnx
+    sha256: 1ccd3a4c0c59a1d9ff9e526e02ba28446ad1e6a22942c5c45caaf35bc0463a7d
+    size_mb: 79
+    side: 640
+    score: 0.45
+    labels: [figure_title, footnote, formula, text, footer, header, image, paragraph_title, table, text, doc_title, content, algorithm, null, null, null, null]
+  - id: tinylens-base
+    name: Tinylens Base
+    family: dfine
+    url: https://huggingface.co/tinylens/document-layout-detector-base/resolve/f1f05fcb28242995caf38a4d085b2d549d121016/onnx/model.onnx
+    sha256: c6a992678b13b0f6002fc70d0f24d86fa930da183600e1e8c68672a1768a9004
+    size_mb: 84
+    side: 960
+    score: 0.4
+    labels: [figure_title, footnote, formula, text, footer, header, image, paragraph_title, table, text, doc_title]
+  - id: tinylens-small
+    name: Tinylens Small
+    family: dfine
+    url: https://huggingface.co/tinylens/document-layout-detector-small/resolve/a10dd247b5d147c38a8e8338b0148c1304848de4/onnx/model.onnx
+    sha256: 721c7f534474764fae8ab7a145f90acf0857eb493f0de7242a8b7b750bec37b4
+    size_mb: 46
+    side: 960
+    score: 0.4
+    labels: [figure_title, footnote, formula, text, footer, header, image, paragraph_title, table, text, doc_title]
+
+# Models that describe the pictures, whatever model reads the text. The first one is chosen at start.
+# DESCRIPTION_MODELS replaces the list. The values under descriptor hold for every one of them.
 descriptor:
-  name: Qwen3-VL 2B
-  ref: ai/qwen3-vl:2B-UD-Q4_K_XL
-  size_gb: 1.95
   context: 8192
   pixels: [65536, 602112]
   no_thinking: true
+descriptors:
+  - name: Qwen3-VL 2B
+    ref: ai/qwen3-vl:2B-UD-Q4_K_XL
+    size_gb: 1.95
+  - name: Qwen3-VL 4B
+    ref: ai/qwen3-vl:4B-UD-Q4_K_XL
+    size_gb: 3.38
 
 # Chooses which box is the caption of a figure when the position is not enough.
 decider:
+  id: decider
   name: Jev-Vision 2B
   ref: hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
   size_gb: 1.6
   context: 8192
   pixels: [65536, 1003520]
+
+# Decision model made to judge OCR, used with SIMILARITY_METHOD=jev when SIMILARITY_MODEL is set. It compares crop, text and rebuilt
+# text, and answers this question only. DMR does not forward its endpoint, so it has its own container (see compose.yaml).
+judge:
+  name: MiniCPM-OCR Jev
+  url: http://jev:8002
+  pixels: [65536, 1003520]
+  same: 0.8  # below this probability the box is reported as different

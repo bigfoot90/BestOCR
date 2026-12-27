@@ -48,20 +48,20 @@ def _pdf_native(page):
     return best if cover > 0.5 else None
 
 
-def _image_native(im):
-    """DPI of an image, and whether they are estimated."""
+def _image_native(im, sheet=A4_IN):
+    """DPI of an image, and whether they are estimated from the size of the sheet, in inches."""
     meta = im.info.get("dpi", (0, 0))[0]
-    # 72 and 96 are placeholders written by screens and cameras: an A4 sheet is assumed.
+    # 72 and 96 are placeholders written by screens and cameras: the sheet chosen by the user is assumed.
     if meta and meta > 100:
         return float(meta), False
-    return max(min(im.size) / A4_IN[0], max(im.size) / A4_IN[1]), True
+    return max(min(im.size) / sheet[0], max(im.size) / sheet[1]), True
 
 
-def resolution(path):
+def resolution(path, sheet=A4_IN):
     """{"dpi", "estimated"}: the resolution above which nothing is gained. dpi is None if there is no limit."""
     if not is_pdf(path):
         with Image.open(path) as im:
-            dpi, guess = _image_native(im)
+            dpi, guess = _image_native(im, sheet)
         return {"dpi": round(dpi), "estimated": guess}
     doc = pdfium.PdfDocument(path)
     try:
@@ -76,8 +76,8 @@ def resolution(path):
         doc.close()
 
 
-def load_page(path, i, dpi):
-    """Returns (BGR image, actual dpi, native text of the PDF or '')."""
+def load_page(path, i, dpi, sheet=A4_IN):
+    """Returns (BGR image, actual dpi, text already in the PDF or '', whether the dpi are certain)."""
     if is_pdf(path):
         doc = pdfium.PdfDocument(path)
         try:
@@ -87,12 +87,12 @@ def load_page(path, i, dpi):
             eff = min(dpi, _pdf_native(page) or dpi, 72 * (40_000_000 / max(1, w * h)) ** 0.5)
             img = page.render(scale=eff / 72, rev_byteorder=False).to_numpy()[:, :, :3].copy()
             text = page.get_textpage().get_text_bounded()
-            return img, eff, text.strip()
+            return img, eff, text.strip(), True
         finally:
             doc.close()
     with Image.open(path) as im:
         im = ImageOps.exif_transpose(im)
-        native = _image_native(im)[0]
+        native, guess = _image_native(im, sheet)
         if im.mode in ("RGBA", "LA", "P"):
             im = im.convert("RGBA")
             bg = Image.new("RGBA", im.size, "white")
@@ -104,11 +104,11 @@ def load_page(path, i, dpi):
         s = dpi / native
         img = cv2.resize(img, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
         native = dpi
-    return img, native, ""
+    return img, native, "", not guess
 
 
 def preview(path, i, width=1400):
-    img, _, _ = load_page(path, i, 170)
+    img = load_page(path, i, 170)[0]
     h, w = img.shape[:2]
     if w > width:
         img = cv2.resize(img, (width, round(h * width / w)), interpolation=cv2.INTER_AREA)
@@ -141,6 +141,16 @@ def rotate(img, a):
     m = cv2.getRotationMatrix2D((w / 2, h / 2), a, 1)
     bg = tuple(int(v) for v in np.median(img[:: max(1, h // 200), :: max(1, w // 200)].reshape(-1, 3), axis=0))
     return cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_CUBIC, borderValue=bg)
+
+
+def blank(img, box, least=20):
+    """True if a box has nothing but paper: after a blur, hardly any difference between its darkest and its lightest point."""
+    x1, y1, x2, y2 = (max(0, int(v)) for v in box)
+    part = img[y1:y2, x1:x2]
+    if min(part.shape[:2]) < 3:
+        return False
+    g = cv2.medianBlur(cv2.cvtColor(part, cv2.COLOR_BGR2GRAY), 3)
+    return int(g.max()) - int(g.min()) < least
 
 
 def crop(img, box, pad=4):

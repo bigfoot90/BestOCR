@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .config import DESCRIBED
 from .layout import inside
 from .textfmt import plain
 
@@ -130,6 +131,12 @@ def harmonize(blocks):
                     s["leading"] = usual
 
 
+def body_size(blocks):
+    """Usual size of the text, in points. Formulas are set in this size too."""
+    sizes = [b["style"]["size"] for b in blocks if b["type"] == "text" and (b.get("style") or {}).get("size")]
+    return statistics.median(sizes) if sizes else 11
+
+
 def _merge(a, b, page_w):
     """Merges two consecutive bands if they share the same gutters."""
     big, small = (a, b) if len(a) >= len(b) else (b, a)
@@ -163,10 +170,10 @@ def reading_order(blocks, page_w, page_h, model_order):
 
 
 def attach_lines(blocks, lines):
-    """Assigns each line read by the classic OCR to the block that contains it."""
-    rest = []
+    """Assigns each line read by the classic OCR to the block that contains it, a text and the smallest one if there are more."""
+    rest, area = [], lambda b: (b["bbox"][2] - b["bbox"][0]) * (b["bbox"][3] - b["bbox"][1])
     for l in lines:
-        best = max(blocks, key=lambda b: inside(l["bbox"], b["bbox"]), default=None)
+        best = max(blocks, key=lambda b: (round(inside(l["bbox"], b["bbox"]), 1), b["type"] not in DESCRIBED, -area(b)), default=None)
         if best is not None and inside(l["bbox"], best["bbox"]) > 0.5:
             best.setdefault("lines", []).append(l)
         else:
@@ -193,6 +200,13 @@ def text_area(b, blocks, pad=8):
             elif mid(l) < min(map(mid, own)):
                 top = max(top, (first + l["bbox"][3]) / 2)
     return [x1 - pad, top, x2 + pad, end]
+
+
+def read_areas(blocks, lines):
+    """What each block shows of the page: {id: box}. Where two texts overlap, each line belongs to one of them only."""
+    own = [{k: v for k, v in b.items() if k != "lines"} for b in blocks]
+    attach_lines(own, lines)
+    return {b["id"]: b["bbox"] if b["type"] in DESCRIBED else text_area(b, own, 0) for b in own}
 
 
 def visual_rows(lines):

@@ -1,16 +1,21 @@
-"""Processing queue: one run at a time, so that runs do not compete for the CPU cores."""
+"""Processing queue: one job at a time, so that jobs do not compete for the CPU cores.
+
+A document goes through two kinds of job: the layout (boxes.py), then one run for each OCR model, all with the same boxes.
+"""
 import json
 import logging
+import os
 import queue
 import re
 import shutil
 import threading
 import time
 import uuid
+from functools import partial
 
 import httpx
 
-from . import captions, compare, config, dmr, formatting, imaging, layout, recon, similarity, textfmt
+from . import boxes, captions, compare, config, dmr, formatting, imaging, layout, pages, recon, similarity, textfmt
 from .messages import AppError, msg
 
 log = logging.getLogger("bestocr")
@@ -45,8 +50,7 @@ CAPTION = {
                 'such as "Calcola A come prodotto di pi greco per il quadrato di r"'),
     "table": ("The element is a table.", "one or two sentences on what the table contains, with its column headings"),
 }
-PAGE_NUMBER = re.compile(r"\W*(?:(?:pagina|pag|page|p|strona|str)\b\.?)?\s*\d{1,4}(?:\s*(?:/|-|di|of|z)\s*\d{1,4})?\W*", re.I)
-RETYPED = {"chart", "signature", "stamp"}  # types an image can turn into after its description
+RETYPED = {"chart", "signature", "stamp"}  # an image that turns out to be one of these is captioned as such
 
 
 def load_all():
@@ -55,23 +59,26 @@ def load_all():
         try:
             d = json.loads(f.read_text("utf-8"))
             if "resolution" not in d:  # documents uploaded with an earlier version
-                d["resolution"] = safe_resolution(f.parent / d.get("file", "original"))
+                d["resolution"] = safe_resolution(f.parent / d.get("file", "original"), config.SHEET)
             DOCS[d["id"]] = d
+            if (f.parent / "layout.json").exists():
+                boxes.load(f.parent / "layout.json")
             for g in f.parent.glob("runs/*/run.json"):
                 r = json.loads(g.read_text("utf-8"))
+                r["options"].setdefault("descriptor", config.DESCRIPTOR["ref"])  # results of earlier versions do not name it
                 if r["status"] in ("queued", "running"):
                     r.update(status="error", error=msg("interrupted"))
-                    _settle(r)
+                    settle(r)
                 RUNS[r["id"]] = r
         except (ValueError, KeyError) as e:
             log.warning("Unreadable data in %s: %s", f, e)
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def safe_resolution(path):
+def safe_resolution(path, sheet):
     """Resolution of the file; if it cannot be read, no option is hidden."""
     try:
-        return imaging.resolution(path)
+        return imaging.resolution(path, pages.sheet_size(sheet))
     except Exception as e:
         log.warning("Resolution not detected for %s: %s", path, e)
         return {"dpi": None, "estimated": False}
@@ -79,6 +86,10 @@ def safe_resolution(path):
 
 def doc_dir(doc_id):
     return config.DATA / doc_id
+
+
+def save_doc(doc):
+    (doc_dir(doc["id"]) / "doc.json").write_text(json.dumps(doc, ensure_ascii=False), "utf-8")
 
 
 def run_dir(run):
@@ -94,24 +105,64 @@ def save(run):
         tmp.replace(d / "run.json")
 
 
+def detect(doc_id, options):
+    """Queues the search of the boxes. Any previous correction is lost."""
+    _stop_all(doc_id)
+    doc = DOCS[doc_id]
+    if doc["resolution"]["estimated"]:  # from the size of the sheet, which may have changed
+        doc["resolution"] = safe_resolution(doc_dir(doc_id) / doc["file"], options["sheet"])
+        save_doc(doc)
+    lay = boxes.create(doc_id, options)
+    _q.put(("layout", doc_id, None))
+    return lay
+
+
+def detect_page(doc_id, n, turn, cut):
+    """Queues a single page, turned or uncut as asked."""
+    lay = boxes.LAYOUTS[doc_id]
+    lay.update(status="queued", phase=msg("queued"), progress=0)
+    _q.put(("layout", doc_id, (n, turn, cut)))
+    return lay
+
+
+def _stop_all(doc_id):
+    for r in RUNS.values():
+        if r["doc"] == doc_id and r["status"] in ("queued", "running"):
+            cancel(r["id"])
+
+
 def start(doc_id, model, options):
+    """Queues the recognition of the confirmed boxes. A new main result stops what is still going on for the document."""
+    lay = boxes.LAYOUTS[doc_id]
+    if not options["comparison"]:
+        _stop_all(doc_id)
     run = {"id": uuid.uuid4().hex[:12], "doc": doc_id, "model": model, "model_name": config.MODELS[model]["name"],
-           "options": options, "status": "queued", "phase": msg("queued"), "progress": 0, "created": time.time(),
-           "pages": [], "metrics": {}, "error": None, "warnings": []}
+           "options": {**lay["options"], **options}, "boxes": boxes.signature(lay), "layout_model": lay["model"],
+           "status": "queued", "composed": False, "phase": msg("queued"), "progress": 0, "created": time.time(),
+           "pages": boxes.for_run(lay), "metrics": {}, "error": None, "warnings": []}
+    folder = run_dir(run)
+    folder.mkdir(parents=True, exist_ok=True)
+    for p in run["pages"]:
+        source, target = boxes.image(doc_id, p["n"]), folder / f"page-{p['n']}.png"
+        try:
+            os.link(source, target)  # the same file: no space is taken
+        except OSError:
+            shutil.copyfile(source, target)
     RUNS[run["id"]] = run
     save(run)
-    _q.put(run["id"])
+    _q.put(("run", run["id"], None))
     return run
 
 
 def recheck(run, hidden):
     """Queues the verification only, with the box types to leave out."""
     run.update(status="queued", phase=msg("verify_queued"), progress=0)
-    _q.put((run["id"], sorted(hidden)))
+    _q.put(("check", run["id"], sorted(hidden)))
 
 
-def cancel(run_id):
-    _cancel.add(run_id)
+def cancel(job):
+    """Stops a run or the layout of a document, given its id."""
+    _cancel.add(job)
 
 
 def delete_doc(doc_id):
@@ -119,37 +170,66 @@ def delete_doc(doc_id):
         cancel(r["id"])
         RUNS.pop(r["id"], None)
     DOCS.pop(doc_id, None)
+    if (lay := boxes.LAYOUTS.pop(doc_id, None)) and boxes.active(lay):
+        cancel(doc_id)
     shutil.rmtree(doc_dir(doc_id), ignore_errors=True)
 
 
 def _worker():
     while True:
-        job = _q.get()
-        run_id, hidden = job if isinstance(job, tuple) else (job, None)
-        run = RUNS.get(run_id)
-        if not run:
-            continue
-        if hidden is not None:
-            _recheck(run, hidden)
-            continue
+        kind, key, detail = _q.get()
+        if kind == "layout":
+            if key in boxes.LAYOUTS:
+                _layout(boxes.LAYOUTS[key], detail)
+        elif key in RUNS:
+            _recheck(RUNS[key], detail) if kind == "check" else _run(RUNS[key])
+        _cancel.discard(key)
+
+
+def _guarded(job, work):
+    """Runs a job and writes how it ended."""
+    try:
+        work()
+        job.update(status="done", phase=msg("completed"), progress=100)
+    except dmr.Cancelled:
+        job.update(status="cancelled", phase=msg("cancelled"))
+    except AppError as e:
+        log.exception("Job failed")
+        job.update(status="error", phase=msg("failed"), error=e.message)
+    except Exception as e:
+        log.exception("Job failed")
+        job.update(status="error", phase=msg("failed"), error=msg("unexpected", detail=str(e) or type(e).__name__))
+
+
+def _layout(lay, page):
+    doc = DOCS[lay["doc"]]
+    src, tick = doc_dir(doc["id"]) / doc["file"], lambda phase, p: _tick(lay, phase, p)
+    lay.update(status="running", error=None)
+    if page:
+        n, turn, cut = page
+        tick(msg("phase_page", page=n, pages=doc["pages"]), 10)
         try:
-            _process(run)
-            run.update(status="done", phase=msg("completed"), progress=100)
-        except dmr.Cancelled:
-            run.update(status="cancelled", phase=msg("cancelled"))
-        except AppError as e:
-            log.exception("Run %s failed", run["id"])
-            run.update(status="error", phase=msg("failed"), error=e.message)
-        except Exception as e:
-            log.exception("Run %s failed", run["id"])
-            run.update(status="error", phase=msg("failed"), error=msg("unexpected", detail=str(e) or type(e).__name__))
-        _settle(run)
-        _cancel.discard(run["id"])
-        if run["id"] in RUNS:
-            save(run)
+            boxes.detect_again(lay, src, n, turn, cut)
+        except Exception as e:  # the other pages, and the old boxes of this one, are still good
+            log.exception("Page %s not analysed again", n)
+            lay["warnings"].append(msg("page_failed", page=n, detail=str(e) or type(e).__name__))
+        lay.update(status="done", phase=msg("completed"), progress=100)
+    else:
+        _guarded(lay, lambda: boxes.detect(lay, src, doc["pages"], tick))
+    boxes.save(lay)
 
 
-def _settle(run):
+def _run(run):
+    if run["id"] in _cancel:
+        run.update(status="cancelled", phase=msg("cancelled"))
+    else:
+        _guarded(run, lambda: _process(run))
+    settle(run)
+    if run["id"] in RUNS:
+        save(run)
+
+
+def settle(run):
     """No description is on its way any more."""
     for p in run.get("pages", []):
         for b in p["blocks"]:
@@ -159,31 +239,30 @@ def _settle(run):
 def _recheck(run, hidden):
     run["status"] = "running"
     try:
-        _verify(run, hidden, lambda phase, p: _tick(run, phase, p), 0)
+        _verify(run, hidden, lambda phase, p: _tick(run, phase, p))
         run["metrics"].update(compare.summary(run["pages"]))
     except dmr.Cancelled:
         run["warnings"].append(msg("verify_cancelled"))
-    _cancel.discard(run["id"])
     run.update(status="done", phase=msg("completed"), progress=100)
     if run["id"] in RUNS:
         save(run)
 
 
-def _tick(run, phase, p):
-    run["phase"], run["progress"] = phase, int(p)
-    if run["id"] in _cancel:
+def _tick(job, phase, p):
+    job["phase"], job["progress"] = phase, int(p)
+    if job.get("id", job["doc"]) in _cancel:
         raise dmr.Cancelled()
 
 
-def _verify(run, hidden, tick, base, end=100):
+def _verify(run, hidden, tick):
     """Compares each rebuilt page with the original. An error here does not invalidate the recognition."""
     run["hidden"] = list(hidden)
     run["warnings"] = [w for w in run["warnings"] if not w["key"].startswith("verify_")]
     n = len(run["pages"])
     judge = _judge(run)
     for i, p in enumerate(run["pages"]):
-        at = lambda k, m: tick(msg("phase_verify_jev", page=i + 1, pages=n, item=k + 1, items=m), base + (end - base) * (i + k / m) / n)
-        tick(msg("phase_verify", page=i + 1, pages=n), base + (end - base) * i / n)
+        at = lambda k, m: tick(msg("phase_verify_jev", page=i + 1, pages=n, item=k + 1, items=m), 100 * (i + k / m) / n)
+        tick(msg("phase_verify", page=i + 1, pages=n), 100 * i / n)
         try:
             p["compare"] = compare.compare_page(p, run_dir(run), hidden, judge and (lambda *a: judge(*a, at)))
         except dmr.Cancelled:
@@ -198,195 +277,228 @@ def _judge(run):
     """Function that asks the decision model, if SIMILARITY_METHOD=jev and the model is ready."""
     if config.SIMILARITY != "jev":
         return None
+    if config.JUDGE:
+        if not similarity.ready():
+            run["warnings"].append(msg("judge_unreachable", model=config.JUDGE["name"], url=config.JUDGE["url"]))
+            return None
+        return partial(similarity.judge, similarity.by_judge)
     spec = config.DECIDER
     if not dmr.has(spec["ref"], dmr.available()):
         run["warnings"].append(msg("verify_jev_missing", model=spec["name"]))
         return None
     if note := dmr.configure(spec):
         run["warnings"].append(msg("verify_context", detail=note))
-    return lambda *a: similarity.judge(spec, *a)
+    return partial(similarity.judge, similarity.by_decision)
 
 
 def _process(run):
+    """Reads the confirmed boxes and rebuilds the pages. Then, with the document already available, verification and descriptions."""
+    import cv2
     spec, opt = config.MODELS[run["model"]], run["options"]
-    doc = DOCS[run["doc"]]
-    src = doc_dir(doc["id"]) / doc["file"]
     stop = lambda: run["id"] in _cancel
-    t_start = time.perf_counter()
-    T = {"preparation": 0.0, "layout": 0.0, "lines": 0.0, "ocr": 0.0, "descriptions": 0.0, "verification": 0.0}
-    n = doc["pages"]
+    t_start, n = time.perf_counter(), len(run["pages"])
+    T = {"ocr": 0.0, "descriptions": 0.0, "verification": 0.0}
     run["status"] = "running"
-    if spec["engine"] == "dmr":
-        run["phase"], run["context"] = msg("phase_prepare", model=spec["name"]), spec["context"]
-        note = dmr.configure(spec)
-        if note:
-            run["warnings"].append(note)
-    out = run_dir(run)
-    out.mkdir(parents=True, exist_ok=True)
-    images = []
-    # Progress: pages up to `share`, verification up to `top`, then the descriptions.
-    share, top = (55, 60) if opt["descriptions"] else (92, 100)
-    describe = opt["descriptions"] and dmr.has(config.DESCRIPTOR["ref"], dmr.available())
-
     tick = lambda phase, p: _tick(run, phase, p)
+    tick(msg("phase_prepare", model=spec["name"]), 0)
+    _make_room(run)
+    if spec["engine"] == "dmr":
+        run["context"] = spec["context"]
+        if note := dmr.configure(spec):
+            run["warnings"].append(note)
+    images = [run_dir(run) / f"page-{p['n']}.png" for p in run["pages"]]
+    describe = opt["descriptions"] and dmr.has(descriptor(run)["ref"], dmr.available())
+    known, told, run["reads"] = _known(run), _told(run) if opt["descriptions"] else {}, {}
 
-    for i in range(n):
-        base = share * i / n
-        tick(msg("phase_layout", page=i + 1, pages=n), base)
-        t = time.perf_counter()
-        img, dpi, native = imaging.load_page(src, i, opt["dpi"])
-        angle = imaging.skew_angle(img)
-        if angle:
-            img = imaging.rotate(img, angle)
-        path = out / f"page-{i + 1}.png"
-        path.write_bytes(imaging.png(img))
-        images.append(path)
-        T["preparation"] += time.perf_counter() - t
-        page = {"n": i + 1, "w": img.shape[1], "h": img.shape[0], "dpi": round(dpi, 2), "angle": round(angle, 2),
-                "ready": False, "native": native, "lines": [], "blocks": [], "columns": [], "ref_text": ""}
-
-        t = time.perf_counter()
-        lines = layout.ocr_lines(img)
-        page["lines"] = [{"text": l["text"], "bbox": [round(v, 1) for v in l["bbox"]]} for l in lines]
-        T["lines"] += time.perf_counter() - t
-        t = time.perf_counter()
+    for i, page in enumerate(run["pages"]):
+        img, blocks, t = cv2.imread(str(images[i])), page["blocks"], time.perf_counter()
+        recon.attach_lines(blocks, page["lines"])
+        for b in blocks:  # a box drawn where the classic OCR had seen nothing
+            if not b.get("lines") and b["type"] not in config.DESCRIBED:
+                b["lines"] = _lines_in(img, b["bbox"])
+                page["lines"] += b["lines"]  # the search for additions needs them too
+        keys = {b["id"]: _key(page, b, blocks) for b in blocks}
+        todo = []
+        for b in blocks:
+            if b["type"] not in config.VISUAL and imaging.blank(img, b["bbox"]):
+                b.update(status="failed", notes=[msg("blank_box")])  # a model can write something even about a blank paper
+            elif old := known.get(keys[b["id"]]):
+                b.update(old, reused=True)
+            else:
+                todo.append(b)
         if spec["engine"] == "structure":
-            tick(msg("phase_structure", page=i + 1, pages=n), base)
-            blocks = _structure(path, opt.get("language", "it"))
-            run["layout_model"] = "PP-StructureV3"
-            T["ocr"] += time.perf_counter() - t
+            tick(msg("phase_structure", page=i + 1, pages=n), 100 * i / n)
+            _structure(images[i], todo, opt["language"], blocks)
         else:
-            blocks, run["layout_model"], warn = layout.detect(img, opt["layout"])
-            if warn and warn not in run["warnings"]:
-                run["warnings"].append(warn)
-            T["layout"] += time.perf_counter() - t
-        blocks = _complete(img, blocks, lines, spec)
-        # The order given by PP-StructureV3 mixed columns and headings in the tests: geometry is used instead.
-        model_order = run["layout_model"].startswith("PP-DocLayoutV")
-        blocks = _place(blocks, page, model_order)
-        for j, b in enumerate(blocks):
-            b.update(id=f"p{i + 1}b{j + 1}", status=b.get("status", "pending"), text=b.get("text", ""),
-                     table=b.get("table"), description="", secs=0, tokens=0)
-        page["blocks"] = blocks
-        run["pages"].append(page)
-
-        if spec["engine"] == "dmr":
-            for j, b in enumerate(blocks):
-                tick(msg("phase_block", page=i + 1, pages=n, item=j + 1, items=len(blocks)),
-                     base + share / n * (0.1 + 0.9 * j / max(1, len(blocks))))
-                t = time.perf_counter()
+            for j, b in enumerate(todo):
+                tick(msg("phase_block", page=i + 1, pages=n, item=j + 1, items=len(todo)), 100 * (i + j / len(todo)) / n)
                 _recognize(spec, img, b, stop, blocks)
-                T["ocr"] += time.perf_counter() - t
-        page["ref_text"] = " ".join(l["text"] for l in lines if l["score"] > 0.8)
+        for b in blocks:
+            if b["status"] == "ok" and not b.get("notes"):
+                run["reads"][keys[b["id"]]] = {k: b[k] for k in READ if k in b}
+        T["ocr"] += time.perf_counter() - t
         _finish_page(img, page)
+        _own_captions(page)
+        _recall(page, told)
         if describe:
-            _own_captions(page)
             for b in page["blocks"]:
                 # Pictures that may have a caption on the sheet wait for the decision model: no loader until it is known.
                 doubtful = b["type"] in ("image", "chart") and not b.get("caption") and captions.candidates(b, page["blocks"], page)
-                if _no_description(page, b) is None and not doubtful:
+                if _no_description(page, b) is None and not doubtful and not b["description"]:
                     b["desc_pending"] = True
         page["ready"] = True  # can be looked at while the rest goes on
         save(run)
 
+    run["composed"], run["metrics"] = True, metrics(run, T, time.perf_counter() - t_start)
+    save(run)  # from here on it can be downloaded
     t = time.perf_counter()
-    _verify(run, [], tick, share, top)
-    T["verification"] = time.perf_counter() - t
-    save(run)
-    if opt["descriptions"]:
-        try:
-            _describe_all(run, images, T, tick, stop, top, 100)
-        except dmr.Cancelled:
-            if run["id"] not in RUNS:  # the document was deleted
-                raise
-            run["warnings"].append(msg("descriptions_cancelled"))  # the pages are complete: they are kept
+    try:
+        _verify(run, [], tick)
+        T["verification"] = time.perf_counter() - t
+        run["metrics"] = metrics(run, T, time.perf_counter() - t_start)
+        save(run)
+        if opt["descriptions"]:
+            _describe_all(run, images, T, tick, stop)
+    except dmr.Cancelled:
+        if run["id"] not in RUNS:  # the document was deleted
+            raise
+        run["warnings"].append(msg("extras_cancelled"))  # the pages are complete: they are kept
     run["metrics"] = metrics(run, T, time.perf_counter() - t_start)
 
 
-def _structure(path, language):
+READ = ("status", "text", "table", "secs", "tokens", "gen_secs")  # what a model gives for a box
+
+
+def _others(run):
+    """Previous results of the same document, the latest last."""
+    return sorted((r for r in RUNS.values() if r["doc"] == run["doc"] and r["id"] != run["id"]), key=lambda r: r["created"])
+
+
+def _known(run):
+    """Boxes already read by the same model. After a correction only the boxes that changed are read again."""
+    return {k: v for r in _others(run) if r["model"] == run["model"] for k, v in r.get("reads", {}).items() if ":chart:" not in k}
+
+
+def descriptor(run):
+    """The model that describes the pictures of a run. If it is no longer in the list, the first one takes its place."""
+    return config.DESCRIPTORS.get(run["options"].get("descriptor")) or config.DESCRIPTOR
+
+
+def _make_room(run):
+    """Only the model that reads and the one that describes stay in memory: with a third one, 16-20 GB may not be enough."""
+    refs = {s["ref"] for s in (*config.MODELS.values(), *config.DESCRIPTORS.values(), config.DECIDER) if s.get("ref")}
+    dmr.unload(sorted(refs - {config.MODELS[run["model"]].get("ref"), descriptor(run)["ref"]}))
+
+
+def _told(run):
+    """Descriptions by the same model, and captions chosen by the decision model, already found for the same boxes: they do not depend on the OCR model."""
+    out = {}
+    for r in _others(run):
+        same = descriptor(r) is descriptor(run)
+        for p in r["pages"]:
+            for b in p["blocks"]:
+                caption = next((c["bbox"] for c in p["blocks"] if b.get("caption_conf") and c["id"] == b.get("caption")), None)
+                text, key = b.get("description") if same else "", _figure_key(p, b)
+                if text or caption and not out.get(key, {}).get("description"):
+                    out[key] = {"description": text, "caption": caption, "caption_conf": b.get("caption_conf")}
+    return out
+
+
+def _recall(page, told):
+    for b in page["blocks"]:
+        if b["type"] not in config.DESCRIBED or _no_description(page, b) is not None or not (old := told.get(_figure_key(page, b))):
+            continue
+        if old["description"]:
+            b["description"] = old["description"]
+        elif caption := next((c for c in page["blocks"] if c["bbox"] == old["caption"]), None):
+            b.update(caption=caption["id"], caption_conf=old["caption_conf"])
+
+
+def undescribed(run):
+    """Pictures without the description they should have: the model failed, was not there or was stopped."""
+    return sum(_no_description(p, b) is None and not b["description"] for p in run["pages"] for b in p["blocks"]) if run["options"]["descriptions"] else 0
+
+
+def _share(run, page, b):
+    """Gives a new description to the other results with the same boxes that lack it, for example after a stop."""
+    for r in _others(run):
+        if r.get("boxes") != run["boxes"] or not r["composed"] or not r["options"]["descriptions"] or descriptor(r) is not descriptor(run):
+            continue
+        other = r["pages"][page["n"] - 1]
+        for x in other["blocks"]:
+            if (x["type"], x["bbox"]) == (b["type"], b["bbox"]) and not x["description"] and _no_description(other, x) is None:
+                x["description"] = b["description"]
+                x.pop("desc_note", None)
+                if not undescribed(r):
+                    r["warnings"] = [w for w in r["warnings"] if w["key"] not in ("descriptions_failed", "descriptions_skipped")]
+                save(r)
+
+
+def _figure_key(page, b):
+    """A picture together with the texts around it, because one of them may be its caption."""
+    box = lambda x: tuple(round(v) for v in x["bbox"])
+    near = [box(x) for x in page["blocks"] if x["type"] in captions.TEXT and captions.distance(x["bbox"], b["bbox"]) < captions.FAR * page["h"]]
+    return page.get("image"), b["type"], box(b), tuple(sorted(near)) if b["type"] in ("image", "chart") else ()
+
+
+def _key(page, b, blocks):
+    area = b["bbox"] if b["type"] in config.DESCRIBED else recon.text_area(b, blocks)
+    kind = b["type"] if b["type"] in config.DESCRIBED else "text"
+    return ":".join([page["image"], kind, *(str(round(v)) for v in area)])
+
+
+def _lines_in(img, box):
+    x, y = max(0, int(box[0]) - 4), max(0, int(box[1]) - 4)
+    found = layout.ocr_lines(imaging.crop(img, box, 4))
+    return [{**l, "bbox": [l["bbox"][0] + x, l["bbox"][1] + y, l["bbox"][2] + x, l["bbox"][3] + y]} for l in found]
+
+
+# How PP-StructureV3 calls our types.
+STRUCTURE = {"title": "doc_title", "heading": "paragraph_title", "table": "table", "formula": "formula", "stamp": "seal",
+             "caption": "figure_title", "header": "header", "footer": "footer", "page_number": "number"}
+
+
+def _structure(path, blocks, language, page=()):
+    """Reads some boxes of a page with PP-StructureV3. Pictures keep their original crop. page: all the boxes, which may overlap."""
+    for b in blocks:
+        if b["type"] in ("image", "chart", "signature"):
+            b["status"] = "ok"
+    blocks = [b for b in blocks if b["status"] == "pending"]
+    if not blocks:
+        return
+    area = lambda b: b["bbox"] if b["type"] in config.DESCRIBED else recon.text_area(b, page, 0)
+    wanted = [{"label": STRUCTURE.get(b["type"], "text"), "bbox": area(b)} for b in blocks]
     try:
-        r = httpx.post(config.STRUCTURE_URL + "/analyze", files={"file": path.read_bytes()}, data={"language": language},
+        r = httpx.post(config.STRUCTURE_URL + "/read", files={"file": path.read_bytes()}, data={"language": language, "boxes": json.dumps(wanted)},
                        timeout=httpx.Timeout(10, read=1800), trust_env=False)
         if r.status_code != 200:
             raise dmr.ModelError("structure_status", detail=r.text[:300])
     except httpx.HTTPError as e:
         raise dmr.Unreachable("structure_unreachable", detail=str(e) or type(e).__name__) from e
-    blocks = []
-    for b in r.json()["blocks"]:
-        kind = config.LABELS.get(b["label"], "text")
-        if not kind:
-            continue
-        nb = {"type": kind, "raw": b["label"], "bbox": b["bbox"], "score": b.get("score"), "status": "ok"}
-        content = b.get("content") or ""
-        if kind == "table":
-            nb["table"] = textfmt.parse_table(content)
-            if not nb["table"]:
-                nb.update(status="failed", notes=[msg("table_not_parsed")], text=content)
-        elif kind == "formula":
-            _set_formula(nb, content)
+    for b, content in zip(blocks, r.json()["contents"]):
+        content, b["status"] = content or "", "ok"
+        if b["type"] == "table":
+            b["table"] = textfmt.parse_table(content)
+            if not b["table"]:
+                b.update(status="failed", notes=[msg("table_not_parsed")], text=content)
+        elif b["type"] == "formula":
+            _set_formula(b, content)
         else:
-            nb["text"] = textfmt.reflow(content)
-        blocks.append(nb)
-    return blocks
-
-
-def _complete(img, blocks, lines, spec):
-    """Fixes the cases the layout does not cover: stamps, signatures and lines left out."""
-    for b in blocks:
-        if b["type"] == "image" and imaging.looks_like_stamp(img, b["bbox"]):
-            b["type"] = "stamp"
-        elif b["type"] == "image" and imaging.looks_like_signature(img, b["bbox"]):
-            b["type"] = "signature"
-    for b in blocks:
-        if b["type"] in ("image", "signature"):
-            b["text"] = ""  # scattered text read inside a picture: the crop is kept
-    good = [l for l in lines if l["score"] > 0.85]
-    weak = [b for b in blocks if b["type"] in config.TYPES and b["type"] not in config.DESCRIBED
-            and not any(layout.inside(l["bbox"], b["bbox"]) > 0.4 for l in good)]
-    solid = [b["bbox"] for b in blocks if b not in weak] + [l["bbox"] for l in good]
-    marks = imaging.find_marks(img, solid)
-    for m in marks:
-        blocks = [b for b in blocks if not (b in weak and layout.inside(b["bbox"], m["bbox"]) > 0.3)]
-        blocks.append({**m, "raw": "heuristic", "score": None, "status": "ok" if spec["engine"] == "structure" else "pending"})
-    for l in recon.attach_lines(blocks, lines):
-        if l["score"] > 0.85 and len(l["text"].strip()) > 1:
-            blocks.append({"type": "text", "raw": "uncovered_line", "bbox": l["bbox"], "score": None,
-                           "lines": [l], **({"status": "ok", "text": l["text"]} if spec["engine"] == "structure" else {})})
-    return blocks
-
-
-def _place(blocks, page, model_order):
-    """Reading order. Blocks added after the layout are placed by geometry."""
-    W, H = page["w"], page["h"]
-    geo = recon.reading_order(blocks, W, H, False)
-    if model_order:
-        added = [b for b in geo if b.get("score") is None and b["raw"] in ("heuristic", "uncovered_line")]
-        main = [b for b in blocks if b not in added]
-        for b in added:
-            k = geo.index(b)
-            prev = next((p for p in reversed(geo[:k]) if p in main), None)
-            main.insert(main.index(prev) + 1 if prev is not None else 0, b)
-        ordered = main
-    else:
-        ordered = geo
-    for f in recon.bands(blocks, W, H):
-        if len(f["cols"]) > 1:
-            for c in f["cols"]:
-                if any(b["type"] in ("text", "heading") for b in c["blocks"]):
-                    page["columns"].append([c["x1"], min(b["bbox"][1] for b in c["blocks"]),
-                                            c["x2"], max(b["bbox"][3] for b in c["blocks"])])
-    return ordered
+            b["text"] = textfmt.reflow(content)
+            if not b["text"] and b["type"] != "stamp":
+                b.update(status="failed", notes=[msg("no_text")])
+                _fallback(b)
 
 
 def _recognize(spec, img, b, stop, blocks=()):
     kind = b["type"]
-    key = kind if kind in ("table", "formula", "chart", "stamp") else "text"
-    if kind in ("image", "signature") or key not in spec["prompt"]:
+    key = kind if kind in ("table", "formula", "stamp") else "text"
+    if kind in ("image", "chart", "signature") or key not in spec["prompt"]:
         b["status"] = "ok"  # the original crop is kept
         return
     try:
         r = dmr.chat(spec, imaging.crop(img, recon.text_area(b, blocks) if key == "text" else b["bbox"], 0 if key == "text" else 8), spec["prompt"][key],
-                     4096 if key in ("table", "chart") else 2048, stop, stop_loops=key != "table")
+                     4096 if key == "table" else 2048, stop, stop_loops=key != "table")
     except dmr.ModelError as e:
         b.update(status="failed", notes=[e.message])
         _fallback(b)
@@ -396,19 +508,15 @@ def _recognize(spec, img, b, stop, blocks=()):
     b.update(status="ok", secs=round(r["secs"], 2), tokens=r["tokens"], gen_secs=round(r["gen_secs"], 3))
     if r["truncated"] or r["loop"]:
         b["notes"] = [msg("answer_truncated" if r["truncated"] else "loop_stopped")]
-    if key in ("table", "chart"):
+    if key == "table":
         b["table"] = textfmt.parse_table(r["text"])
         if not b["table"]:
-            b["text"] = r["text"]
-            if key == "table":
-                b.update(status="failed", notes=[msg("table_not_parsed")])
+            b.update(text=r["text"], status="failed", notes=[msg("table_not_parsed")])
     elif key == "formula":
         _set_formula(b, r["text"], cut=r["truncated"] or r["loop"])
     else:
         t = textfmt.reflow(r["text"])
         b["text"] = re.sub(r"^#{1,6}\s+", "", t, flags=re.M)
-        if re.fullmatch(r"\$[^$]*[\\^_=][^$]*\$|\$\$[^$]+\$\$", b["text"]):
-            b.update(type="formula", text=textfmt.clean_formula(b["text"]))
     if not b["text"] and not b.get("table") and b["status"] == "ok":
         b.update(status="failed", notes=[msg("no_text")])
         _fallback(b)
@@ -433,8 +541,6 @@ def _fallback(b):
 
 def _finish_page(img, page):
     for b in page["blocks"]:
-        if b["type"] in ("header", "footer") and PAGE_NUMBER.fullmatch(b["text"]):
-            b["type"] = "page_number"  # the layout model does not always tell it from a footer
         if b["type"] not in config.DESCRIBED:
             b["style"] = imaging.ink_style(img, b["bbox"])
     strokes = [b["style"]["stroke"] / max(1, _line_h(b)) for b in page["blocks"]
@@ -456,13 +562,11 @@ def _finish_page(img, page):
                 spans[b["id"]] = span
     formatting.format_page(img, page, serif, spans)
     recon.harmonize(page["blocks"])
-    heads = [b for b in page["blocks"] if b["type"] == "heading"]
-    if page["n"] == 1 and heads and not any(b["type"] == "title" for b in page["blocks"]):
-        top = max(heads, key=lambda b: b["style"]["size"])  # the document title stands out from the others
-        rest = [b["style"]["size"] for b in page["blocks"] if b is not top and b.get("style", {}).get("size")]
-        if top["bbox"][1] < page["h"] * 0.35 and rest and top["style"]["size"] >= 1.25 * max(rest):
-            top["type"] = "title"
     for b in page["blocks"]:
+        if b["type"] == "table" and b["table"]:
+            b["style"] = {"size": formatting.table_size(img, b, page["dpi"], serif), "serif": serif}
+        elif b["type"] == "formula":
+            b["style"] = {"size": recon.body_size(page["blocks"])}
         b.pop("lines", None)
 
 
@@ -486,7 +590,7 @@ def _find_captions(run, images, tick, at):
         return
     for p in run["pages"]:
         _own_captions(p)
-    figs = [(p, b) for p, b in figs if not b.get("caption") and captions.candidates(b, p["blocks"], p)]
+    figs = [(p, b) for p, b in figs if not b.get("caption") and not b["description"] and captions.candidates(b, p["blocks"], p)]
     if not figs:
         return
     spec, why = config.DECIDER, None
@@ -526,18 +630,18 @@ def _no_description(page, b):
 
 
 def _describe(spec, img, b, stop):
-    """Type, description and seconds. A generic image that turns out to be something else is described again as such."""
+    """Description and seconds. A generic image that turns out to be something else is described again as such."""
     kind, secs = b["type"], 0
     while True:
         context, length = CAPTION[kind]
-        if kind in ("chart", "table") and b.get("table"):
+        if kind == "table" and b.get("table"):
             context += " Use these data, already extracted:\n" + textfmt.table_md(b["table"])[:3000]
         answer = ANSWER_WITH_TYPE if kind == "image" else ANSWER
         r = dmr.chat(spec, img, DESCRIBE.format(context=context, length=length, answer=answer), 300, stop)
         secs += r["secs"]
         found, description = _parse(r["text"], r["truncated"])
         if kind != "image" or found not in RETYPED:
-            return kind, description, secs
+            return description, secs
         kind = found
 
 
@@ -553,45 +657,48 @@ def _parse(answer, truncated=False):
     return m and m[1].lower(), d + "." if d and d[-1] not in ".!?" else d
 
 
-def _describe_all(run, images, T, tick, stop, share, top):
+def _describe_all(run, images, T, tick, stop):
     import cv2
     t = time.perf_counter()
-    _find_captions(run, images, tick, share)
+    _find_captions(run, images, tick, 0)
     T["captions"] = time.perf_counter() - t
     todo = []
     for p in run["pages"]:
         for b in p["blocks"]:
             why = _no_description(p, b)
-            if why is None:
+            if why is None and not b["description"]:
                 todo.append((p, b))
             else:
                 b.pop("desc_pending", None)
                 if why:
-                    b["desc_note"] = why
+                    b["desc_note"], b["description"] = why, ""
     if not todo:
         return
-    spec = config.DESCRIPTOR
+    spec = descriptor(run)
     if not dmr.has(spec["ref"], dmr.available()):
         run["warnings"].append(msg("descriptions_skipped", detail=msg("model_missing", model=spec["name"])))
         return
     for _, b in todo:
         b["desc_pending"] = True
+    _make_room(run)
     note = dmr.configure(spec)
     if note:
         run["warnings"].append(note)
     t, cur, img, failed = time.perf_counter(), None, None, 0
     for k, (p, b) in enumerate(todo):
-        tick(msg("phase_describe", item=k + 1, items=len(todo)), share + (top - share) * k / len(todo))
+        tick(msg("phase_describe", item=k + 1, items=len(todo)), 100 * k / len(todo))
         if cur != p["n"]:
             cur, img = p["n"], cv2.imread(str(images[p["n"] - 1]))
         try:
-            b["type"], b["description"], secs = _describe(spec, imaging.crop(img, b["bbox"], 12), b, stop)
+            b["description"], secs = _describe(spec, imaging.crop(img, b["bbox"], 12), b, stop)
         except dmr.ModelError as e:
             b["desc_note"], failed = e.message, failed + 1
             b.pop("desc_pending", None)
             continue
         b["desc_secs"] = round(secs, 2)
         b.pop("desc_pending", None)
+        save(run)  # downloads take what is on disk
+        _share(run, p, b)
     if failed:
         run["warnings"].append(msg("descriptions_failed", count=failed))
     T["descriptions"] = time.perf_counter() - t
@@ -626,6 +733,7 @@ def metrics(run, T, total):
         "blocks": len(blocks), "by_type": count,
         "failed": sum(b["status"] == "failed" for b in blocks),
         "fallback": sum(b["status"] == "fallback" for b in blocks),
+        "reused": sum(bool(b.get("reused")) for b in blocks) or None,
         "noted": sum(bool(b.get("notes")) for b in blocks),
         "words": len(textfmt.words(text)), "chars": len(text),
         "layout_conf": rnd(sum(scores) / len(scores)) if scores else None,

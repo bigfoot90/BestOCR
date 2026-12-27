@@ -8,6 +8,7 @@ import re
 import sys
 import tempfile
 import time
+import types
 import zipfile
 from pathlib import Path
 
@@ -18,7 +19,7 @@ import pytest
 os.environ["DATA"] = tempfile.mkdtemp()
 os.environ["DMR_URL"] = "http://127.0.0.1:9"
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
-from bestocr import compare, dmr, engine, export, formatting, imaging, recon, render, textfmt as T  # noqa: E402
+from bestocr import additions, boxes, compare, config, dmr, engine, export, formatting, imaging, layout, missing, pages, recon, render, textfmt as T  # noqa: E402
 
 SAMPLE = Path(__file__).parent / "samples"
 
@@ -108,7 +109,7 @@ def test_docx(run):
 
 @pytest.mark.parametrize("fmt,magic", [("pdf", b"%PDF"), ("doc", b"\xd0\xcf\x11\xe0")])
 def test_office(run, fmt, magic):
-    assert export.office(export.docx(*run), fmt).startswith(magic)
+    assert export.office(export.docx(*run), fmt, run[0]["pages"]).startswith(magic)
 
 
 def test_html_and_markdown(run):
@@ -119,9 +120,15 @@ def test_html_and_markdown(run):
     assert "images/p1b7.png" in z.namelist() and "\n> Una <i>figura</i>.\n" in z.read("document.md").decode()
 
 
+def test_markdown_of_each_page(run):
+    r = {**run[0], "pages": run[0]["pages"][:1] * 2}
+    first, second = render.markdown_pages(r)  # the interface shows them as pages
+    assert first == second and render.markdown(r) == f"{first}\n\n---\n\n{second}\n"
+
+
 def test_deskew():
-    img, dpi, native = imaging.load_page(SAMPLE / "report.png", 0, 200)
-    assert abs(imaging.skew_angle(img) + 0.7) < 0.15 and native == "" and round(dpi) == 200
+    img, dpi, native, known = imaging.load_page(SAMPLE / "report.png", 0, 200)
+    assert abs(imaging.skew_angle(img) + 0.7) < 0.15 and native == "" and round(dpi) == 200 and known
     assert abs(imaging.skew_angle(imaging.rotate(img, -0.7))) < 0.15
 
 
@@ -155,8 +162,9 @@ def test_api(client):
     d = r.json()
     assert r.status_code == 200 and "/" not in d["name"] and d["pages"] == 1
     assert client.get(f"/api/documents/{d['id']}/preview/1").headers["content-type"] == "image/jpeg"
-    assert client.post(f"/api/documents/{d['id']}/runs", json={"model": "glm-ocr"}).status_code == 503
-    assert client.post(f"/api/documents/{d['id']}/runs", json={"model": "glm-ocr", "dpi": 9000}).status_code == 422
+    assert client.post(f"/api/documents/{d['id']}/runs", json={"model": "glm-ocr"}).json()["detail"]["key"] == "layout_not_found"
+    assert client.post(f"/api/documents/{d['id']}/layout", json={"dpi": 9000}).status_code == 422
+    assert client.post(f"/api/documents/{d['id']}/layout", json={"sheet": "B52"}).json()["detail"]["key"] == "sheet_not_valid"
     assert client.delete(f"/api/documents/{d['id']}", headers={"origin": "http://hostile.example"}).status_code == 403
     assert client.delete(f"/api/documents/{d['id']}").status_code == 200
     assert not engine.doc_dir(d["id"]).exists()
@@ -167,7 +175,7 @@ def test_restart_marks_interrupted_runs(client):
     d = engine.config.DATA / "doc1"
     (d / "runs/r1").mkdir(parents=True)
     (d / "doc.json").write_text(json.dumps({"id": "doc1", "created": 0}))
-    (d / "runs/r1/run.json").write_text(json.dumps({"id": "r1", "doc": "doc1", "status": "running"}))
+    (d / "runs/r1/run.json").write_text(json.dumps({"id": "r1", "doc": "doc1", "status": "running", "options": {}}))
     engine.load_all()
     assert engine.RUNS["r1"]["status"] == "error" and engine.RUNS["r1"]["error"] == {"key": "interrupted"}
 
@@ -179,7 +187,7 @@ def test_formula_and_columns_in_pdf(run):
     r["pages"][0]["blocks"] = [B("p1b1", "text", [100, 100, 480, 160], "primo lato"), B("p1b2", "image", [100, 170, 480, 300], description="Descritta."),
                                B("p1b3", "text", [520, 100, 900, 160], "secondo lato"), B("p1b4", "formula", [100, 500, 900, 560], "Q+W=Z")]
     r["pages"] = r["pages"][:1]
-    pdf = pdfium.PdfDocument(export.office(export.docx(r, d), "pdf"))
+    pdf = pdfium.PdfDocument(export.office(export.docx(r, d), "pdf", r["pages"]))
     page = pdf[0].get_textpage()
     text = page.get_text_bounded()
     assert "primo lato" in text and "Descritta." in text and "Z" in text
@@ -238,7 +246,6 @@ def test_missing_pieces_are_found_without_reading(tmp_path, monkeypatch):
 
 
 def test_a_shorter_block_is_reported():
-    from bestocr import missing
     a, b = np.zeros((1000, 800), bool), np.zeros((1000, 800), bool)
     blocks = [B(f"p1b{i}", "text", [100, i * 200, 700, i * 200 + 120], "x", style={"size": 11}) for i in range(4)]
     for i in range(4):
@@ -345,7 +352,7 @@ def test_caption_from_model_or_position(monkeypatch, tmp_path, ready):
           B("b", "image", [500, 700, 900, 900]), B("s", "text", [300, 720, 480, 780], "Il ponte dopo il restauro")]
     monkeypatch.setattr(captions, "find", lambda spec, img, fig, *a: (bl[3], 0.9))
     r = {"pages": [{"n": 1, "w": 1000, "h": 1400, "blocks": bl}], "warnings": []}
-    engine._find_captions(r, [tmp_path / "p.png"], lambda *a: None, 60)
+    engine._find_captions(r, [tmp_path / "p.png"], lambda *a: None, 0)
     assert bl[0]["caption"] == "c" and "caption_conf" not in bl[0]
     assert bl[2].get("caption") == ("s" if ready else None) and bool(r["warnings"]) != ready
 
@@ -359,8 +366,9 @@ def test_descriptions_only_without_caption(monkeypatch, tmp_path):
     monkeypatch.setattr(dmr, "configure", lambda *a: None)
     monkeypatch.setattr(dmr, "chat", lambda *a, **k: asked.append(1) or {"text": "TYPE: image\nDESCRIPTION: Una sede.", "secs": 1, "truncated": False})
     bl = [B("a", "image", [100, 100, 500, 400]), B("c", "caption", [200, 410, 400, 430], "Figura 1. La sede centrale"), B("b", "image", [100, 700, 500, 900])]
-    r = {"pages": [{"n": 1, "w": 1000, "h": 1400, "blocks": bl}], "warnings": []}
-    engine._describe_all(r, [tmp_path / "p.png"], {}, lambda *a: None, lambda: False, 60, 92)
+    r = {"id": "r", "doc": "d", "model": "glm-ocr", "boxes": "x", "options": {}, "pages": [{"n": 1, "w": 1000, "h": 1400, "blocks": bl}], "warnings": []}
+    monkeypatch.setattr(engine, "save", lambda run: None)
+    engine._describe_all(r, [tmp_path / "p.png"], {}, lambda *a: None, lambda: False)
     assert len(asked) == 1 and bl[0]["description"] == "" and bl[0]["desc_note"]["key"] == "has_caption" and bl[2]["description"] == "Una sede."
 
 
@@ -391,9 +399,9 @@ def test_only_unread_formulas_are_described(monkeypatch):
 
 def test_page_numbers():
     for text in ("3", "- 12 -", "Pagina 3 di 10", "pag. 4", "Strona 2 z 5", "3/10"):
-        assert engine.PAGE_NUMBER.fullmatch(text), text
+        assert boxes.PAGE_NUMBER.fullmatch(text), text
     for text in ("", "2026 Rossi S.p.A.", "Via Roma 12", "Tel. 02 1234567", "p"):
-        assert not engine.PAGE_NUMBER.fullmatch(text), text
+        assert not boxes.PAGE_NUMBER.fullmatch(text), text
 
 
 def test_side_by_side_starts_where_the_original_does(run):
@@ -430,7 +438,7 @@ def test_description_answers():
 def test_an_image_that_is_a_stamp_is_described_as_a_stamp(monkeypatch):
     answers = ["TYPE: stamp\nDESCRIPTION: COPIA CONFORME", "Timbro rosso ovale con la scritta COPIA CONFORME"]
     monkeypatch.setattr(dmr, "chat", lambda *a, **k: {"text": answers.pop(0), "secs": 1, "truncated": False})
-    assert engine._describe({}, None, B("a", "image", [0, 0, 9, 9]), None) == ("stamp", "Timbro rosso ovale con la scritta COPIA CONFORME.", 2)
+    assert engine._describe({}, None, B("a", "image", [0, 0, 9, 9]), None) == ("Timbro rosso ovale con la scritta COPIA CONFORME.", 2)
 
 
 def test_no_loader_for_captions_on_the_sheet(monkeypatch, tmp_path):
@@ -438,54 +446,447 @@ def test_no_loader_for_captions_on_the_sheet(monkeypatch, tmp_path):
     import cv2
     cv2.imwrite(str(tmp_path / "p.png"), np.full((1400, 1000, 3), 255, np.uint8))
     bl = [B("a", "image", [100, 100, 500, 400]), B("c", "caption", [200, 410, 400, 430], "Figura 1. La sede centrale"), B("b", "image", [100, 700, 500, 900])]
-    r = {"pages": [{"n": 1, "w": 1000, "h": 1400, "dpi": 120, "columns": [], "blocks": bl}], "warnings": []}
+    r = {"model": "glm-ocr", "options": {}, "pages": [{"n": 1, "w": 1000, "h": 1400, "dpi": 120, "columns": [], "blocks": bl}], "warnings": []}
     loaders = []
     monkeypatch.setattr(dmr, "available", lambda: set())
     monkeypatch.setattr(dmr, "has", lambda *a: True)
     monkeypatch.setattr(dmr, "configure", lambda *a: None)
     monkeypatch.setattr(dmr, "chat", lambda *a, **k: loaders.append([b["id"] for b in bl if b.get("desc_pending")])
                         or {"text": "TYPE: image\nDESCRIPTION: Una sede.", "secs": 1, "truncated": False})
-    engine._describe_all(r, [tmp_path / "p.png"], {}, lambda *a: None, lambda: False, 60, 92)
+    monkeypatch.setattr(engine, "save", lambda run: None)
+    engine._describe_all(r, [tmp_path / "p.png"], {}, lambda *a: None, lambda: False)
     assert loaders == [["b"]] and render.page_html(r["pages"][0], "/x/").count("spinner") == 0
 
 
-@pytest.mark.parametrize("stopped", [False, True])
-def test_descriptions_arrive_after_the_pages(monkeypatch, client, stopped):
-    seen = []
+def _finished(job):
+    for _ in range(300):
+        if job()["status"] not in ("queued", "running"):
+            return job()
+        time.sleep(0.1)
+    pytest.fail("still running")
+
+
+@pytest.fixture
+def scanned(monkeypatch, client):
+    """A document with two pictures and a text, analysed without models. Yields (client, id, layout url, prompts sent to DMR)."""
+    asked = []
 
     def chat(spec, img, prompt, *a, **k):
-        if spec is not engine.config.DESCRIPTOR:
-            return {"text": "testo", "secs": 1, "tokens": 1, "gen_secs": 1, "truncated": False, "loop": False}
-        run = next(r for r in engine.RUNS.values() if r["status"] == "running")
-        seen.append((all(p["ready"] and p["compare"] for p in run["pages"]),
-                     client.get(f"/api/runs/{run['id']}/pages/1.html").text.count("spinner"),
-                     client.get(f"/api/runs/{run['id']}/download/docx").status_code))
-        if stopped and len(seen) == 2:
-            raise dmr.Cancelled()
-        return {"text": "TYPE: image\nDESCRIPTION: Una sede.", "secs": 1, "truncated": False}
+        asked.append((spec["name"], prompt))
+        if spec in engine.config.DESCRIPTORS.values():
+            return {"text": "TYPE: image\nDESCRIPTION: Una sede" + ("." if spec is engine.config.DESCRIPTOR else " grande."), "secs": 1, "truncated": False}
+        return {"text": "testo", "secs": 1, "tokens": 1, "gen_secs": 1, "truncated": False, "loop": False}
 
     monkeypatch.setattr(dmr, "available", lambda: set())
     monkeypatch.setattr(dmr, "has", lambda *a: True)
     monkeypatch.setattr(dmr, "configure", lambda *a: None)
     monkeypatch.setattr(dmr, "chat", chat)
     monkeypatch.setattr(engine, "_find_captions", lambda *a: None)
-    monkeypatch.setattr(engine.layout, "detect", lambda *a: ([
-        {"type": "image", "raw": "image", "bbox": [100, 100, 400, 300], "score": 1.0},
-        {"type": "image", "raw": "image", "bbox": [100, 500, 400, 700], "score": 1.0}], "PP-DocLayoutV4", None))
-    monkeypatch.setattr(engine, "_complete", lambda img, blocks, *a: blocks)
-    d = client.post("/api/documents", files={"file": ("a.png", imaging.png(np.full((1100, 800, 3), 255, np.uint8)))}).json()
-    r = client.post(f"/api/documents/{d['id']}/runs", json={"model": "glm-ocr", "dpi": 100}).json()
-    for _ in range(300):
-        if engine.RUNS[r["id"]]["status"] not in ("queued", "running"):
-            break
-        time.sleep(0.1)
-    run = engine.RUNS[r["id"]]
-    assert run["status"] == "done" and seen == [(True, 2, 409), (True, 1, 409)]
-    assert not any("desc_pending" in b for b in run["pages"][0]["blocks"])
-    assert [b["description"] for b in run["pages"][0]["blocks"]] == ["Una sede.", "" if stopped else "Una sede."]
-    assert ("descriptions_cancelled" in [w["key"] for w in run["warnings"]]) == stopped
-    assert client.get(f"/api/runs/{r['id']}/download/docx").status_code == 200
+    found = [("image", [100, 100, 400, 300]), ("image", [100, 500, 400, 700]), ("text", [100, 800, 700, 860])]
+    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4", None))
+    monkeypatch.setattr(boxes, "complete", lambda img, blocks, *a: blocks)
+    img = np.full((1100, 800, 3), 255, np.uint8)
+    for _, (x1, y1, x2, y2) in found[:2]:
+        cv2.rectangle(img, (x1 + 5, y1 + 5), (x2 - 5, y2 - 5), (90, 120, 160), -1)
+    for y in (430, 840):  # the first one is in no box
+        cv2.putText(img, "testo", (110, y), 0, 1, (0, 0, 0), 2)
+    d = client.post("/api/documents", files={"file": ("a.png", imaging.png(img))}).json()
+    url = f"/api/documents/{d['id']}/layout"
+    client.post(url, json={"dpi": 100})
+    assert _finished(lambda: client.get(url).json())["status"] == "done"
+    yield client, d["id"], url, asked
     client.delete(f"/api/documents/{d['id']}")
+
+
+def _read(client, doc, **options):
+    r = client.post(f"/api/documents/{doc}/runs", json={"model": "glm-ocr", **options}).json()
+    return _finished(lambda: engine.RUNS[r["id"]])
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_download_does_not_wait_for_the_descriptions(monkeypatch, scanned, stopped):
+    client, doc, *_ = scanned
+    seen, chat = [], dmr.chat
+
+    def look(spec, *a, **k):
+        if spec is engine.config.DESCRIPTOR:
+            run = next(r for r in engine.RUNS.values() if r["status"] == "running")
+            got = client.get(f"/api/runs/{run['id']}/download/docx")
+            seen.append((all(p["ready"] and p["compare"] for p in run["pages"]), client.get(f"/api/runs/{run['id']}/pages/1.html").text.count("spinner"),
+                         got.status_code, "in arrivo" in zipfile.ZipFile(io.BytesIO(got.content)).read("word/document.xml").decode()))
+            if stopped and len(seen) == 2:
+                raise dmr.Cancelled()
+        return chat(spec, *a, **k)
+
+    monkeypatch.setattr(dmr, "chat", look)
+    run = _read(client, doc)
+    assert run["status"] == "done" and seen == [(True, 2, 200, False), (True, 1, 200, False)]
+    assert not any("desc_pending" in b for b in run["pages"][0]["blocks"])
+    assert [b["description"] for b in run["pages"][0]["blocks"][:2]] == ["Una sede.", "" if stopped else "Una sede."]
+    assert ("extras_cancelled" in [w["key"] for w in run["warnings"]]) == stopped
+    assert client.get(f"/api/runs/{run['id']}/download/docx").status_code == 200
+
+
+def test_pictures_have_the_same_descriptions_whatever_model_reads_the_text(scanned):
+    client, doc, _, asked = scanned
+    pictures = lambda r: [b["description"] for b in r["pages"][0]["blocks"][:2]]
+    assert pictures(_read(client, doc)) == ["Una sede."] * 2
+    asked.clear()
+    assert pictures(_read(client, doc, model="minicpm-ocr", comparison=True)) == ["Una sede."] * 2
+    assert [name for name, _ in asked] == [engine.config.MODELS["minicpm-ocr"]["name"]]  # only the text is read
+    assert pictures(_read(client, doc, model="minicpm-ocr", descriptions=False)) == ["", ""]
+
+
+def test_the_model_that_describes_is_chosen(scanned):
+    client, doc, _, asked = scanned
+    pictures = lambda r: [b["description"] for b in r["pages"][0]["blocks"][:2]]
+    small, large = engine.config.DESCRIPTORS
+    runs = [_read(client, doc, descriptor=ref) for ref in (small, large, small)]
+    assert [pictures(r) for r in runs] == [["Una sede."] * 2, ["Una sede grande."] * 2, ["Una sede."] * 2]
+    assert len(asked) == 1 + 2 + 2  # the text once, then the pictures once for each model
+    assert pictures(_read(client, doc, descriptor="no longer listed")) == ["Una sede."] * 2
+
+
+def test_failed_descriptions_are_asked_for_again(monkeypatch, scanned):
+    client, doc, _, asked = scanned
+    chat, down = dmr.chat, [True]
+
+    def failing(spec, *a, **k):
+        if down[0] and spec in engine.config.DESCRIPTORS.values():
+            raise dmr.ModelError("dmr_status", status=500, detail="")
+        return chat(spec, *a, **k)
+
+    monkeypatch.setattr(dmr, "chat", failing)
+    read = lambda **o: client.get(f"/api/runs/{_read(client, doc, **o)['id']}").json()
+    first = read()
+    assert first["undescribed"] == 2 and [w["key"] for w in first["warnings"]] == ["descriptions_failed"]
+    down[0] = False
+    asked.clear()
+    second = read()
+    assert second["undescribed"] == 0 and not second["warnings"] and len(asked) == 2  # the text is not read again
+    first = client.get(f"/api/runs/{first['id']}").json()
+    assert first["undescribed"] == 0 and not first["warnings"]  # the previous result receives them too
+    assert read(descriptions=False)["undescribed"] == 0
+
+
+def test_unused_models_leave_the_memory(monkeypatch, scanned):
+    client, doc, _, _ = scanned
+    freed, c = [], engine.config
+    monkeypatch.setattr(dmr, "unload", freed.append)
+    small, large = c.DESCRIPTORS
+    _read(client, doc, model="glm-ocr", descriptor=large)
+    ref = lambda name: c.MODELS[name]["ref"]
+    assert len(freed) == 2 and freed[0] == freed[1]  # before reading and before describing
+    assert {small, ref("paddleocr-vl"), c.DECIDER["ref"]} <= set(freed[0]) and not {large, ref("glm-ocr")} & set(freed[0])
+
+
+def test_models_that_describe():
+    refs = engine.config.descriptors(" ai/qwen3-vl:4B-UD-Q4_K_XL, hf.co/someone/New-Model:Q4 ,,ai/qwen3-vl:4B-UD-Q4_K_XL")
+    assert [(d["name"], d["size_gb"], d["id"]) for d in refs.values()] == [("Qwen3-VL 4B", 3.38, "descriptor-0"), ("someone/New-Model:Q4", None, "descriptor-1")]
+    assert all(d["context"] and d["pixels"] for d in refs.values())
+    assert list(engine.config.descriptors("")) == [d["ref"] for d in engine.config._REGISTRY["descriptors"]]
+
+
+def test_models_that_read_the_text():
+    models = engine.config.ocr_models
+    assert list(models("")) == [m["id"] for m in engine.config._REGISTRY["models"]]
+    assert list(models(" PP-StructureV3, ai/glm-ocr:q8_0 ,,glm-ocr")) == ["pp-structurev3", "glm-ocr"]  # short name or reference, in the order given
+    other = models("hf.co/openbmb/MiniCPM-OCR-1.0-gguf:Q4_K_M,ai/someone-vl:4B")
+    assert list(other) == ["hf-co-openbmb-minicpm-ocr-1-0-gguf-q4-k-m", "ai-someone-vl-4b"]
+    version, new = other.values()
+    assert version["ref"].endswith(":Q4_K_M") and version["name"] == "openbmb/MiniCPM-OCR-1.0-gguf:Q4_K_M" and version["size_gb"] is None
+    assert version["prompt"] == models("minicpm-ocr")["minicpm-ocr"]["prompt"]  # another version of a known model is asked in the same way
+    assert new["prompt"] == engine.config._REGISTRY["unlisted"]["prompt"] and new["engine"] == "dmr" and new["context"]
+
+
+def test_models_that_find_the_boxes(monkeypatch, scanned):
+    client, doc, url, _ = scanned
+    c = engine.config
+    every = [m["id"] for m in c._REGISTRY["layouts"]]
+    assert list(c.layouts("")) == list(c.layouts("v5, other")) == every and every[:2] == ["pp-doclayoutv4", "pp-doclayoutv3"]
+    assert list(c.layouts(" PP-DocLayoutV3,wrong,,docling-heron")) == ["pp-doclayoutv3", "docling-heron"]
+    for m in c._REGISTRY["layouts"]:
+        assert hasattr(layout.Detector, "_" + m["family"]) and re.search(r"/resolve/[0-9a-f]{40}/", m["url"]) and len(m["sha256"]) == 64
+        assert {n for n in m["labels"] if n} <= set(c.LABELS) | {"margin"}
+    monkeypatch.setattr(c, "LAYOUTS", c.layouts("docling-heron,pp-doclayoutv3"))
+    assert [m["id"] for m in client.get("/api/config").json()["layouts"]] == ["docling-heron", "pp-doclayoutv3"]
+    for asked, used in (("pp-doclayoutv3", "pp-doclayoutv3"), ("", "docling-heron"), ("v4", "docling-heron")):
+        client.post(url, json={"dpi": 100, "layout": asked})
+        assert _finished(lambda: client.get(url).json())["options"]["layout"] == used
+
+
+@pytest.mark.parametrize("model,answer", [
+    ("pp-doclayoutv2", {"fetch_name_0": np.float32([[22, .9, 200, 400, 600, 800, 2, 0], [6, .9, 200, 100, 600, 200, 1, 0], [22, .2, 0, 0, 90, 90, 0, 0]])}),
+    ("pp-doclayoutv3", {"fetch_name_0": np.float32([[22, .9, 200, 400, 600, 800, 2], [6, .9, 200, 100, 600, 200, 1], [22, .2, 0, 0, 90, 90, 0]])}),
+    ("docling-heron", {"labels": np.array([[10, 9, 9]]), "boxes": np.float32([[[200, 100, 600, 200], [200, 400, 600, 800], [0, 0, 90, 90]]]), "scores": np.float32([[.9, .9, .2]])}),
+    ("tinylens-base", {"scores": np.eye(11, dtype=np.float32)[None, [10, 9]] * .9, "boxes": np.float32([[[.5, .15, .5, .1], [.5, .6, .5, .4]]])}),
+    # The page is 768 x 1024 in a frame of the same size, 1024 being the side the model wants.
+    ("doclayout-yolo", {"output0": np.float32([[[192, 102.4, 576, 204.8, .9, 0], [192, 409.6, 576, 819.2, .9, 1], [0, 0, 90, 90, .1, 1]]])}),
+])
+def test_answers_of_the_layout_models(model, answer):
+    """Every family has its own way to answer, and all of them give the same boxes: a title at the top and a text below, on a page of 800 x 1000."""
+    seen = {}
+
+    class Session:
+        def run(self, names, feed):
+            seen.update(feed)
+            return [answer[n] for n in names or answer]
+
+    d = layout.Detector.__new__(layout.Detector)
+    d.spec = next(m for m in engine.config._REGISTRY["layouts"] if m["id"] == model)
+    d.s, d.inputs = Session(), {"image": "tensor(float)", "images": "tensor(uint8)" if model == "docling-heron" else "tensor(float)", "scale_factor": "tensor(float)", "im_shape": "tensor(float)"}
+    h = 1000 if model != "doclayout-yolo" else 1067
+    img = np.zeros((h, 800, 3), np.uint8)
+    img[:, :, 0] = 255  # blue, in the order of OpenCV
+    found = d(img)
+    assert [engine.config.LABELS[label] for _, label, _ in found] == [{"doclayout-yolo": "heading"}.get(model, "title"), "text"]
+    assert np.allclose([box for box, *_ in found], np.multiply([[200, 100, 600, 200], [200, 400, 600, 800]], [1, h / 1000] * 2), atol=1.5)
+    x = next(v for k, v in seen.items() if k in ("image", "images", "pixel_values"))
+    assert x[0, 2].mean() > 10 * max(1e-3, x[0, 0].mean()) or model == "doclayout-yolo"  # red, green, blue
+
+
+def test_no_usage_data_leaves_the_computer():
+    assert os.environ["ORT_DISABLE_TELEMETRY"] == "1"
+
+
+def test_layout_model_that_cannot_be_downloaded(monkeypatch):
+    monkeypatch.setattr(layout, "_loaded", {})
+    monkeypatch.setattr(layout, "Cdla", lambda: "fallback")
+    monkeypatch.setattr(layout, "_download", lambda *a: (_ for _ in ()).throw(OSError("no network")))
+    assert layout.load("pp-doclayoutv3") == ("fallback", "layout_cdla", {"key": "layout_fallback", "args": {"model": "PP-DocLayoutV3"}})
+    monkeypatch.setattr(layout, "_download", lambda *a: (_ for _ in ()).throw(dmr.Cancelled()))
+    with pytest.raises(dmr.Cancelled):  # stopped by the user during the download
+        layout.load("pp-doclayoutv3")
+
+
+def test_boxes_are_corrected_and_only_the_changed_ones_are_read_again(scanned):
+    client, doc, url, asked = scanned
+    first, page = _read(client, doc), client.get(url).json()["pages"][0]
+    before, boxes_of = client.get(url).json()["boxes"], lambda p: [{k: b[k] for k in ("id", "type", "bbox")} for b in p["blocks"]]
+    assert first["boxes"] == before and len(asked) == 3 and first["metrics"]["fidelity"] is not None
+    put = lambda blocks: client.put(f"{url}/pages/1", json={"blocks": blocks})
+    new = {"id": "new", "type": "heading", "bbox": [100, 400, 900, 440]}
+    r = put([*boxes_of(page), new]).json()
+    assert not page["edited"] and r["page"]["edited"]  # the interface asks before searching the boxes again
+    assert [b["id"] for b in r["page"]["blocks"]] == ["p1b1", "new", "p1b2", "p1b3"] and r["boxes"] != before  # in its place in the reading order
+    assert r["page"]["blocks"][1]["raw"] == "manual" and r["page"]["blocks"][1]["bbox"][2] == page["w"] and r["page"]["blocks"][0]["score"] == 0.9
+    asked.clear()
+    second = _read(client, doc)
+    assert len(asked) == 1 and second["metrics"]["reused"] == 3 and second["boxes"] == r["boxes"]  # only the new box; the descriptions are kept
+    assert [(b["type"], b["text"], b["description"]) for b in second["pages"][0]["blocks"]] == [("image", "", "Una sede."), ("heading", "testo", ""), ("image", "", "Una sede."), ("text", "testo", "")]
+    asked.clear()
+    other = _read(client, doc, model="minicpm-ocr", comparison=True)
+    assert [name for name, _ in asked] == [engine.config.MODELS["minicpm-ocr"]["name"]] * 2  # another model reads the text, not the pictures
+    assert [b["bbox"] for b in other["pages"][0]["blocks"]] == [b["bbox"] for b in second["pages"][0]["blocks"]]
+    assert put(boxes_of(page)).json()["boxes"] == before  # as it was: the first result is up to date again
+    assert put([new, new]).status_code == 422 and put([{**new, "type": "column"}]).status_code == 422 and put([{**new, "bbox": [0, 0, 1e9, 1]}]).status_code == 422
+    assert client.put(f"{url}/pages/2", json={"blocks": []}).status_code == 404
+    put([])
+    assert client.post(f"/api/documents/{doc}/runs", json={"model": "glm-ocr"}).json()["detail"]["key"] == "no_boxes"
+
+
+def test_a_box_on_blank_paper_is_not_sent_to_the_model(scanned):
+    client, doc, url, asked = scanned
+    client.put(f"{url}/pages/1", json={"blocks": [{"id": "new", "type": "text", "bbox": [100, 900, 700, 960]}]})
+    block = _read(client, doc)["pages"][0]["blocks"][0]
+    assert asked == [] and block["text"] == "" and [n["key"] for n in block["notes"]] == ["blank_box"]
+
+
+def test_a_page_can_be_turned(scanned):
+    client, doc, url, _ = scanned
+    old = client.get(url).json()["pages"][0]
+    assert client.put(f"{url}/pages/1", json={"blocks": []}).json()["page"]["edited"]
+    client.post(f"{url}/pages/1/detect", json={"turn": 1, "cut": False})
+    new = _finished(lambda: client.get(url).json())["pages"][0]
+    assert not new["edited"] and (new["w"], new["h"]) == (old["h"], old["w"]) and new["turn"] == 1 and new["whole"] and new["image"] != old["image"]
+    assert client.get(f"{url}/pages/1.png").status_code == client.get(f"{url}/thumbs/1.jpg").status_code == 200
+
+
+def test_restart_keeps_the_boxes(scanned):
+    client, doc, url, _ = scanned
+    engine.load_all()
+    assert client.get(url).json()["status"] == "done"
+    boxes.LAYOUTS[doc]["status"] = "running"
+    boxes.save(boxes.LAYOUTS[doc])
+    engine.load_all()
+    lay = client.get(url).json()
+    assert lay["status"] == "error" and lay["error"]["key"] == "interrupted" and len(lay["pages"]) == 1
+
+
+def test_structure_reads_the_confirmed_boxes(monkeypatch, tmp_path):
+    sent = {}
+
+    class Answer:
+        status_code = 200
+        json = staticmethod(lambda: {"contents": ["Titolo", "<table><tr><td>1</td></tr></table>", None]})
+
+    monkeypatch.setattr(engine.httpx, "post", lambda url, data, **k: sent.update(data, url=url) or Answer)
+    (tmp_path / "p.png").write_bytes(b"x")
+    line = {"text": "dal vecchio OCR", "bbox": [0, 60, 50, 70], "score": 1}
+    bl = [B("a", "title", [0, 0, 50, 10], status="pending"), B("i", "image", [0, 10, 50, 20], status="pending"), B("t", "table", [0, 20, 50, 40], status="pending"),
+          B("x", "text", [0, 60, 50, 70], status="pending", lines=[line])]
+    engine._structure(tmp_path / "p.png", bl, "it")
+    assert [x["label"] for x in json.loads(sent["boxes"])] == ["doc_title", "table", "text"] and sent["url"].endswith("/read")
+    assert [b["status"] for b in bl] == ["ok", "ok", "ok", "fallback"] and bl[2]["table"][0][0]["text"] == "1" and bl[3]["text"] == "dal vecchio OCR"
+
+
+# ---- Pages: sheet, orientation and trimming ----
+
+def test_sheet_sizes():
+    assert [round(v * 25.4) for v in pages.sheet_size("A4")] == [210, 297] and [round(v * 25.4) for v in pages.sheet_size("300x200")] == [200, 300]
+    for name in ("", "A9", "20x300", "210x9999", "axb"):
+        with pytest.raises(ValueError):
+            pages.sheet_size(name)
+
+
+@pytest.mark.parametrize("turns", [0, 1, 2, 3])
+def test_pages_end_up_upright_straight_and_trimmed(tmp_path, turns):
+    """A sheet turned and tilted on the dark bed of the scanner."""
+    sheet = cv2.imread(str(SAMPLE / "report.png"))
+    h, w = sheet.shape[:2]
+    bed = np.full((h + 500, w + 700, 3), 45, np.uint8)
+    bed[200:200 + h, 300:300 + w] = sheet
+    m = cv2.getRotationMatrix2D((bed.shape[1] / 2, bed.shape[0] / 2), 3, 1)
+    bed = cv2.warpAffine(bed, m, bed.shape[1::-1], borderValue=(45, 45, 45))
+    cv2.imwrite(str(tmp_path / "bed.png"), np.rot90(bed, turns))
+    p = pages.prepare(tmp_path / "bed.png", 0, 150, "A4")
+    assert p["turn"] == turns and p["cut"] and abs(imaging.skew_angle(p["img"])) < 0.2
+    assert abs(p["img"].shape[0] / p["img"].shape[1] - 297 / 210) < 0.02 and p["dpi"] > 135
+    assert p["img"][:20].mean() > 200 and p["img"][:, -20:].mean() > 200  # nothing left of the bed
+    whole = pages.prepare(tmp_path / "bed.png", 0, 150, "A4", turn=turns, cut=False)
+    assert not whole["cut"] and whole["img"][700:900, :10].mean() < 120
+
+
+def test_the_rest_of_the_sheet_has_the_colour_of_the_paper():
+    img = np.full((1000, 1000, 3), 235, np.uint8)
+    img[60:940, 60:940] = 20  # a dark picture that covers most of the scan
+    out = pages.fit(img, 1000 / 210 * 25.4, "A4")
+    assert abs(out.shape[0] / out.shape[1] - 297 / 210) < 0.01 and out[-1].min() == 235 and out[300:1100, 60:940].max() == 20
+
+
+@pytest.mark.parametrize("sheet, body", [("A5", 8), ("A4", 11.5), ("A3", 16.5)])
+def test_tables_and_formulas_grow_with_the_sheet(tmp_path, sheet, body):
+    """The same scan on another sheet: every text changes size in the same way, in Word and in the PDF."""
+    page = {"n": 1, "columns": [], **{k: v for k, v in pages.prepare(SAMPLE / "report.png", 0, 150, sheet).items() if k in ("img", "dpi")}}
+    img = page.pop("img")
+    page["h"], page["w"] = img.shape[:2]
+    cv2.imwrite(str(tmp_path / "page-1.png"), img)
+    at = lambda *v: [page["w"] * v[0], page["h"] * v[1], page["w"] * v[2], page["h"] * v[3]]
+    page["blocks"] = [B("a", "text", at(.065, .1, .49, .2), "Nel corso dell'anno la sede principale ha ridotto i consumi elettrici del 12 per cento rispetto all'esercizio precedente. "
+                        "Il risultato dipende soprattutto dalla sostituzione dell'impianto di illuminazione e da una gestione più attenta degli orari di accensione."),
+                      B("t", "table", at(.07, .228, .925, .354)), B("f", "formula", at(.36, .63, .59, .685), "C = p + 1")]
+    page["blocks"][1]["table"] = T.parse_html("<table>" + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in
+                                              [("Trimestre", "Consumo"), ("Primo", "18.450"), ("Secondo", "14.200"), ("Terzo", "12.980"), ("Quarto", "16.730")]) + "</table>")
+    recon.attach_lines(page["blocks"], layout.ocr_lines(img))
+    engine._finish_page(img, page)
+    size = {b["id"]: b["style"]["size"] for b in page["blocks"]}
+    assert abs(size["a"] - body) <= 0.1 * body and abs(size["t"] - body) <= 0.12 * body and size["f"] == size["a"]
+    from docx import Document
+    doc = Document(io.BytesIO(export.docx({"pages": [page]}, tmp_path)))
+    xml = doc.element.xml
+    assert f'<w:sz w:val="{round(size["f"] * 2)}"/>' in xml.split("<m:oMath>")[1].split("</m:oMath>")[0]
+    assert [e.tag.split("}")[1] for e in doc.tables[0]._tbl.tblPr][:3] == ["tblStyle", "tblW", "tblInd"]  # Word wants this order
+
+
+def test_a_line_shared_by_two_boxes_is_read_once():
+    lines = [{"text": f"riga {i}", "bbox": [100, 100 + i * 30, 500, 120 + i * 30], "score": 1} for i in range(6)]
+    bl = [B("a", "text", [95, 95, 505, 185]), B("b", "text", [95, 155, 505, 275])]  # the third line is in both
+    areas = recon.read_areas(bl, lines)
+    assert areas["a"][3] <= areas["b"][1] + 1
+    assert missing.twice(bl, areas) == {} and [b["bbox"] for b in bl] == [[95, 95, 505, 185], [95, 155, 505, 275]]
+
+
+def test_page_number_and_title_are_named_before_the_reading():
+    line = lambda text, y, h: {"lines": [{"text": text, "bbox": [100, y, 400, y + h], "score": 1}]}
+    bl = [B("a", "heading", [100, 50, 400, 90], **line("Relazione", 50, 40)), B("b", "text", [100, 200, 400, 220], **line("testo", 200, 20)),
+          B("c", "footer", [100, 1300, 400, 1320], **line("Pagina 2", 1300, 20)), B("d", "footer", [100, 1330, 400, 1350], **line("Via Roma 12", 1330, 20))]
+    boxes.rename(bl, {"n": 1, "w": 1000, "h": 1400})
+    assert [b["type"] for b in bl] == ["title", "text", "page_number", "footer"]
+
+
+def test_pieces_in_excess_are_reported():
+    a, b = np.zeros((1000, 800), bool), np.zeros((1000, 800), bool)
+    blocks = [B(f"p1b{i}", "text", [100, i * 200, 700, i * 200 + 120], "x", style={"size": 11}) for i in range(4)]
+    for i in range(4):
+        for row in range(3):
+            a[i * 200 + row * 24 + 4:i * 200 + row * 24 + 14, 100:700:2] = True
+        for row in range(5 if i == 1 else 3):  # one has two rows that the original does not have
+            b[i * 200 + row * 24 + 4:i * 200 + row * 24 + 14, 100:700:2] = True
+    places = {k["id"]: k["bbox"] for k in blocks}
+    pieces, found = missing.find(a, b, blocks, places, 150)
+    assert [p["block"] for p in pieces] == ["p1b1"] and 1.5 < pieces[0]["extra"] < 1.8 and 0.8 < found < 0.9
+    inner = B("in", "text", [120, 210, 400, 260], "x", style={"size": 11})
+    assert missing.twice([*blocks, inner]) == {"in": "p1b1"} and missing.twice(blocks) == {}
+    assert missing.twice([blocks[0], B("s", "stamp", [120, 10, 200, 90])]) == {}  # a stamp on a text is not a repetition
+
+
+def _reading(rows, score=0.98):
+    """Lines of the quick reading, and their ink: one line of text for each row."""
+    ink, lines = np.zeros((1000, 800), bool), []
+    for i, row in enumerate(rows):
+        lines.append({"text": row, "bbox": [100, 100 + i * 30, 700, 120 + i * 30], "score": score})
+        ink[102 + i * 30:118 + i * 30, 100:700:3] = True
+    return lines, ink
+
+
+def test_words_added_by_the_model_are_found():
+    lines, ink = _reading(["La temperatura media degli uffici", "e stata mantenuta tra 19 e 21 gradi", "con perdite di calorelungo la facciata"])
+    look = lambda text, **k: additions.find([B("a", "text", [95, 95, 705, 185], text)], k.get("lines", lines), k.get("ink", ink), 150).get("a", {}).get("added")
+    right = "La temperatura media degli uffici è stata mantenuta tra 19 e 21 gradi con perdite di calore lungo la facciata"
+    assert look(right) is None  # accents, and words that the quick reading joined, are not additions
+    assert look(right.replace("temperatura", "temperatara")) is None
+    assert look(right.replace("uffici è", "uffici non è")) == ["non"]
+    assert look(right + ". Documento riservato.") == ["Documento riservato."]
+    assert len(look(right + " lungo la facciata")[0].split()) == 3  # repeated: either copy can be the added one
+    assert look(right.replace("con perdite di calore lungo la facciata", "il presente contratto scade domani")) is not None  # invented
+    skipped = ink.copy()
+    skipped[192:208, 100:700:3] = True  # a line that the quick reading did not see
+    assert additions.find([B("a", "text", [95, 95, 705, 215], right + " Documento riservato.")], lines, skipped, 150) == {}
+    assert look(right + ". Documento riservato.", lines=_reading([l["text"] for l in lines], 0.5)[0]) is None
+
+
+def test_rows_added_to_a_table_are_found():
+    lines, ink = _reading(["Trimestre Consumo", "Primo 18.450", "Secondo 14.200"])
+    cell = lambda x, s: {"text": s, "rs": 1, "cs": 1, "head": False, "x": x}
+    table = [[cell(0, a), cell(1, b)] for a, b in (("Trimestre", "Consumo"), ("Primo", "18.450"), ("Secondo", "14.200"))]
+    look = lambda t: additions.find([B("t", "table", [95, 95, 705, 185], table=t)], lines, ink, 150).get("t", {}).get("added")
+    assert look(table) is None
+    assert look([*table, [cell(0, "Totale"), cell(1, "32.650")]]) == ["Totale", "32.650"]
+    assert look([*table, table[2]]) == ["Secondo", "14.200"]
+
+
+def test_an_addition_is_a_piece_in_excess_and_is_told_to_the_interface():
+    lines, ink = _reading(["riga uno", "riga due", "riga tre"])
+    block = B("a", "text", [95, 95, 705, 185], "riga uno riga due riga tre aggiunta", style={"size": 11})
+    added = additions.find([block], lines, ink, 150)
+    pieces, found = missing.find(ink, ink, [block], {"a": block["bbox"]}, 150, added=added)
+    assert pieces[0]["added"] == ["aggiunta"] and pieces[0]["extra"] > 1.3 and found < 0.8
+    page = {"n": 1, "w": 800, "h": 1000, "dpi": 150, "blocks": [block], "compare": {"missing": pieces}}
+    assert 'data-added="[&quot;aggiunta&quot;]"' in render.page_html(page, "")
+    assert "data-added" not in render.page_html({**page, "compare": None}, "")
+
+
+def test_the_place_of_the_added_words_in_the_rebuilt_page(tmp_path):
+    cv2.imwrite(str(tmp_path / "page-1.png"), np.full((1754, 1240, 3), 255, np.uint8))
+    page = {"n": 1, "w": 1240, "h": 1754, "dpi": 150, "blocks": [B("a", "text", [100, 200, 1100, 260], "Prima parola e poi aggiunta finale", style={"size": 11})]}
+    _, pos, spots = compare.render(page, tmp_path, ["aggiunta finale"])
+    assert len(spots) == 1 and spots[0][0] > pos["a"][0] + 50 and abs(spots[0][1] - pos["a"][1]) < 40
+
+
+def test_charts_stay_pictures(tmp_path):
+    assert all("chart" not in m.get("prompt", {}) for m in config.MODELS.values())
+    cells = [[{"text": "Primo", "rs": 1, "cs": 1, "head": True, "x": 0}, {"text": "18000", "rs": 1, "cs": 1, "head": True, "x": 1}]]
+    cv2.imwrite(str(tmp_path / "page-1.png"), np.full((1000, 800, 3), 255, np.uint8))
+    page = {"n": 1, "w": 800, "h": 1000, "dpi": 150, "blocks": [B("a", "chart", [100, 100, 500, 400], table=cells)]}  # read by an older version
+    word = zipfile.ZipFile(io.BytesIO(export.docx({"pages": [page]}, tmp_path))).read("word/document.xml").decode()
+    assert "18000" not in render.page_html(page, "") + render.markdown({"pages": [page]}) + word
+
+
+def test_a_blank_box_is_not_read():
+    img = np.random.default_rng(1).integers(244, 252, (400, 400, 3), np.uint8)  # paper with some noise
+    assert imaging.blank(img, [50, 50, 300, 200])
+    cv2.putText(img, "a", (100, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (190,) * 3, 1, cv2.LINE_AA)  # faint, but there
+    assert not imaging.blank(img, [50, 50, 300, 200])
 
 
 def _pdf(tmp_path, dpi=None, text=False):
@@ -516,7 +917,7 @@ def test_detected_resolution(tmp_path):
 
 
 def test_scan_in_pdf_is_not_enlarged(tmp_path):
-    img, dpi, _ = imaging.load_page(_pdf(tmp_path, 150), 0, 300)
+    img, dpi, *_ = imaging.load_page(_pdf(tmp_path, 150), 0, 300)
     assert abs(dpi - 150) <= 1 and abs(img.shape[1] - 1240) <= 2
 
 
@@ -526,7 +927,7 @@ def test_document_language(tmp_path, client):
     data = export.docx({"pages": [page], "options": {"language": "pl"}}, tmp_path)
     styles = zipfile.ZipFile(io.BytesIO(data)).read("word/styles.xml").decode()
     assert 'w:val="pl-PL"' in styles and "en-US" not in styles.split("w:eastAsia")[0]
-    assert client.post("/api/documents/x/runs", json={"language": "xx"}).status_code == 422
+    assert client.post("/api/documents/x/layout", json={"language": "xx"}).status_code == 422
     assert recon.LABEL.match("Rysunek 1. Sprzedaż") and recon.LABEL.match("Fot. 3 Widok") and recon.LABEL.match("Tabela 2.")
     assert T.reflow("Umowa została podpi-\nsana przez obie stro\u0144-\nśród nich") == "Umowa została podpisana przez obie strońśród nich"
 
@@ -538,10 +939,30 @@ def test_similarity_with_decision_model(monkeypatch):
     seen = []
     monkeypatch.setattr(similarity.dmr, "choose", lambda spec, im, *a: seen.append(im.shape) or {"A": 0.3, "B": 0.7})
     blocks = [{"id": "a", "bbox": [10, 20, 200, 80]}, {"id": "b", "bbox": [10, 200, 200, 260]}]
-    assert similarity.judge({}, img, img, blocks, {"a": [0, 10, 300, 390]}) == {"a": 0.3, "b": 0.0}
+    assert similarity.judge(similarity.by_decision, img, img, blocks, {"a": [0, 10, 300, 390]}) == {"a": 0.3, "b": 0.0}
     assert len(seen) == 1 and seen[0][0] < 260  # the missing block asks nothing, the white below is trimmed
     done = [{"compare": {"chars": 10, "dist": 0, "layout": 1.0, "diffs": [], "judged": {"a": 0.3, "b": 0.8}}}]
     assert compare.summary(done)["jev_sim"] == 0.5
+
+
+def test_similarity_with_the_model_made_for_ocr(monkeypatch):
+    from bestocr import similarity
+    config, sent = engine.config, []
+    monkeypatch.setattr(config, "JUDGE", {**config._REGISTRY["judge"], "url": "http://jev"})
+    monkeypatch.setattr(config, "SIMILARITY", "jev")
+    answer = {"status_code": 200, "json": lambda: {"answers": {"same": {"noul": 0.12345}}}}
+    monkeypatch.setattr(similarity.httpx, "post", lambda url, json, **k: sent.append((url, json)) or types.SimpleNamespace(**answer))
+    img = np.full((400, 600, 3), 255, np.uint8)
+    cv2.putText(img, "testo", (20, 60), 0, 1, (0, 0, 0), 2)
+    cell = {"text": "12", "rs": 1, "cs": 1, "head": False, "x": 0}
+    blocks = [{"id": "a", "type": "formula", "text": "x^2", "bbox": [10, 20, 200, 80]}, {"id": "b", "type": "table", "text": "", "table": [[cell]], "bbox": [10, 20, 200, 80]}]
+    places = {b["id"]: [0, 10, 300, 390] for b in blocks}
+    assert similarity.judge(similarity.by_judge, img, img, blocks, places) == {"a": 0.123, "b": 0.123}
+    assert [b["state"] for _, b in sent] == ["x^2", T.table_html([[cell]])] and sent[0][0] == "http://jev/v1/systemone"
+    assert all(len(b["files"]) == 2 and b["questions"] == {"same": {"type": "noul"}} for _, b in sent)  # it accepts no instructions
+    monkeypatch.setattr(similarity.httpx, "get", lambda *a, **k: types.SimpleNamespace(status_code=503))  # still loading
+    run = {"warnings": []}
+    assert engine._judge(run) is None and run["warnings"][0]["key"] == "judge_unreachable"
 
 
 def test_documented_variables():
@@ -551,7 +972,10 @@ def test_documented_variables():
     text = (root / "compose.yaml").read_text("utf-8")
     used = set(re.findall(r"\$\{([A-Z_]+)", text))
     documented = set(re.findall(r"^# ([A-Z_]+)=", (root / ".env.example").read_text("utf-8"), re.M))
-    assert used == documented and not any(v.startswith("BESTOCR") for v in used)
+    assert used == documented - {"COMPOSE_PROFILES"} and not any(v.startswith("BESTOCR") for v in used)
+    c, example = engine.config, (root / ".env.example").read_text("utf-8")
+    for name, every in (("LAYOUT_MODELS", c.layouts()), ("OCR_MODELS", c.ocr_models()), ("DESCRIPTION_MODELS", c.descriptors())):
+        assert f"\n# {name}={','.join(every)}\n" in example  # all the models, in the same order as the interface
 
 
 def test_every_message_has_a_text():
@@ -560,10 +984,13 @@ def test_every_message_has_a_text():
     code = "".join(f.read_text("utf-8") for f in (root / "bestocr").glob("*.py"))
     used = set(re.findall(r'(?:msg|Error|Unreachable)\("(\w+)"', code)) | set(re.findall(r'fail\(\d+, "(\w+)"', code))
     assert used and used <= set(catalog["messages"])
-    page = "".join((root / "static" / f).read_text("utf-8") for f in ("index.html", "js/app.js", "js/ui.js"))
-    assert set(re.findall(r'data-i18n(?:-title)?="(\w+)"|\bt\("(\w+)"', page)) and all(
-        a in catalog["ui"] for pair in re.findall(r'data-i18n(?:-title)?="(\w+)"|\bt\("(\w+)"', page) for a in pair if a)
+    shown = set(re.findall(r'data-i18n(?:-title)?="(\w+)"', (root / "static/index.html").read_text("utf-8")))
+    for f in (root / "static/js").glob("*.js"):
+        for call in re.findall(r"\bt\(((?:[^(){}]|\((?:[^()]|\([^()]*\))*\))+)", f.read_text("utf-8")):  # the first argument, which may be a choice between two keys
+            shown |= set(re.findall(r'"(\w+)"', re.sub(r'(?:===|!==|\()\s*"\w+"', "", call)))
+    assert len(shown) > 150 and shown <= set(catalog["ui"]), shown - set(catalog["ui"])
     assert set(catalog["types"]) == set(engine.config.TYPES) and set(catalog["groups"]) == set(engine.config.GROUPS) and set(catalog["languages"]) == set(engine.config.LANGUAGES)
+    assert set(catalog["sheets"]) == set(engine.config.SHEETS)
 
 
 # ---- Formatting: bold, italic, alignment and lists ----

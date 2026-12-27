@@ -8,12 +8,12 @@ from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 
 import cv2
-from fastapi import FastAPI, HTTPException, Path, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi import FastAPI, Form, HTTPException, Path, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from . import config, dmr, engine, export, imaging, layout, render, similarity, verify
+from . import boxes, config, dmr, engine, export, imaging, pages, render, similarity, verify
 from .messages import msg
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -61,6 +61,35 @@ def get_done(i):
     return r if r["status"] == "done" else fail(409, "run_not_done")
 
 
+def get_composed(i):
+    """Result as saved after the last complete step: the descriptions may still be on their way."""
+    r = get_run(i)
+    if r["status"] != "done" and not r.get("composed"):
+        fail(409, "run_not_done")
+    r = json.loads((engine.run_dir(r) / "run.json").read_text("utf-8"))
+    engine.settle(r)
+    return r
+
+
+def get_layout(i):
+    get_doc(i)
+    return boxes.LAYOUTS.get(i) or fail(404, "layout_not_found")
+
+
+def get_page(i, n):
+    """Layout of a document, once its page n has been analysed."""
+    lay = get_layout(i)
+    return lay if 1 <= n <= len(lay["pages"]) else fail(404, "page_not_found")
+
+
+def check_sheet(name):
+    try:
+        pages.sheet_size(name)
+    except ValueError:
+        fail(422, "sheet_not_valid")
+    return name
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -72,22 +101,21 @@ def conf():
 
     def model(m):
         ref = m.get("ref")
-        return {"id": m.get("id"), "name": m["name"], "engine": m.get("engine", "dmr"), "size_gb": m.get("size_gb"),
+        return {"id": m.get("id"), "name": m["name"], "kind": m.get("kind"), "engine": m.get("engine", "dmr"), "size_gb": m.get("size_gb"),
                 "ref": ref, "ready": not ref or dmr.has(ref, tags), "pull": dmr.pulls.get(ref)}
 
     return {"dmr": tags is not None, "dmr_url": config.DMR_URL, "locale": config.LOCALE,
             "models": [model(m) for m in config.MODELS.values()],
-            "helpers": {k: {**model(m), "id": k} for k, m in config.HELPERS.items()},
+            "descriptors": [model(m) for m in config.DESCRIPTORS.values()], "decider": model(config.DECIDER),
             "groups": [{"id": k, "color": c, "types": types} for k, (c, types) in config.GROUPS.items()],
-            "layouts": [{"id": k, "name": v[0]} for k, v in layout.MODELS.items()],
-            "default_layout": config.LAYOUT if config.LAYOUT in layout.MODELS else "v4",
-            "languages": list(config.LANGUAGES), "default_dpi": config.DPI,
-            "similarity": config.SIMILARITY, "jev_threshold": similarity.SAME}
+            "layouts": [{"id": k, "name": m["name"]} for k, m in config.LAYOUTS.items()],
+            "languages": list(config.LANGUAGES), "default_dpi": config.DPI, "sheets": config.SHEETS,
+            "decider_judges": config.SIMILARITY == "jev" and not config.JUDGE, "jev_threshold": similarity.threshold()}
 
 
 @app.post("/api/models/{mid}/pull")
 def pull(mid: str):
-    spec = config.HELPERS.get(mid) or config.MODELS.get(mid)
+    spec = {m["id"]: m for m in (*config.MODELS.values(), *config.DESCRIPTORS.values(), config.DECIDER)}.get(mid)
     if not spec or not spec.get("ref"):
         fail(404, "model_not_found")
     if dmr.available() is None:
@@ -97,7 +125,8 @@ def pull(mid: str):
 
 
 @app.post("/api/documents")
-def upload(file: UploadFile):
+def upload(file: UploadFile, sheet: Annotated[str, Form()] = config.SHEET):
+    check_sheet(sheet)
     name = re.sub(r"[\x00-\x1f/\\]", "_", file.filename or "document")[-150:]
     did = uuid.uuid4().hex[:12]
     d = engine.doc_dir(did)
@@ -115,29 +144,41 @@ def upload(file: UploadFile):
         if not (head.startswith(b"%PDF-") or head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8\xff")):
             fail(415, "format_not_supported")
         try:
-            pages = imaging.page_count(path)
+            count = imaging.page_count(path)
         except Exception:
             fail(422, "file_unreadable")
-        if pages > config.MAX_PAGES:
+        if count > config.MAX_PAGES:
             fail(413, "too_many_pages", pages=config.MAX_PAGES)
     except HTTPException:
         path.unlink(missing_ok=True)
         d.rmdir()
         raise
-    doc = {"id": did, "name": name, "file": "original", "size": size, "pages": pages, "created": time.time(), "resolution": engine.safe_resolution(path)}
-    (d / "doc.json").write_text(json.dumps(doc, ensure_ascii=False), "utf-8")
+    doc = {"id": did, "name": name, "file": "original", "size": size, "pages": count, "created": time.time(),
+           "resolution": engine.safe_resolution(path, sheet)}
+    engine.save_doc(doc)
     engine.DOCS[did] = doc
     return doc
 
 
 def _summary(r):
     return {k: r.get(k) for k in ("id", "doc", "model", "model_name", "options", "status", "phase", "progress", "created",
-                                  "metrics", "error", "warnings", "layout_model", "context", "hidden")}
+                                  "metrics", "error", "warnings", "layout_model", "context", "hidden", "composed", "boxes")} \
+        | {"undescribed": engine.undescribed(r) if r["status"] not in ("queued", "running") else 0}
+
+
+def _state(lay):
+    """Layout without its pages. boxes: signature to tell which results were made with the present boxes."""
+    return {**{k: lay[k] for k in ("doc", "options", "status", "phase", "progress", "model", "warnings", "error")},
+            "ready": len(lay["pages"]), "boxes": boxes.signature(lay)}
+
+
+def _page(p):
+    return {**{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "turn", "cut", "whole", "image", "blocks", "columns")}, "edited": p.get("edited", False)}
 
 
 @app.get("/api/documents")
 def docs():
-    return [{**d, "runs": [_summary(r) for r in sorted(engine.RUNS.values(), key=lambda r: r["created"]) if r["doc"] == d["id"]]}
+    return [{**d, "layout": boxes.LAYOUTS.get(d["id"]) and _state(boxes.LAYOUTS[d["id"]]), "runs": [_summary(r) for r in sorted(engine.RUNS.values(), key=lambda r: r["created"]) if r["doc"] == d["id"]]}
             for d in sorted(engine.DOCS.values(), key=lambda d: -d["created"])]
 
 
@@ -156,12 +197,92 @@ def preview(i: str, n: int):
     return Response(imaging.preview(engine.doc_dir(i) / d["file"], n - 1), media_type="image/jpeg")
 
 
-class Options(BaseModel):
-    model: str = "paddleocr-vl"
+class LayoutOptions(BaseModel):
     dpi: int = Field(config.DPI, ge=72, le=400)
     language: Literal[tuple(config.LANGUAGES)] = "it"
+    layout: str = ""  # the first of the list
+    sheet: str = config.SHEET
+
+
+@app.post("/api/documents/{i}/layout")
+def detect(i: str, o: LayoutOptions):
+    """Straightens the pages and looks for the boxes. Corrections made before are lost."""
+    get_doc(i)
+    check_sheet(o.sheet)
+    if (old := boxes.LAYOUTS.get(i)) and boxes.active(old):
+        fail(409, "layout_busy")
+    return _state(engine.detect(i, {**o.model_dump(), "layout": config.layout(o.layout)["id"]}))
+
+
+@app.get("/api/documents/{i}/layout")
+def layout_state(i: str):
+    lay = get_layout(i)
+    return {**_state(lay), "pages": [_page(p) for p in list(lay["pages"])]}
+
+
+@app.post("/api/documents/{i}/layout/cancel")
+def layout_stop(i: str):
+    if boxes.active(get_layout(i)):
+        engine.cancel(i)
+    return {"ok": True}
+
+
+class Box(BaseModel):
+    id: str = Field(max_length=40)
+    type: Literal[tuple(config.TYPES)]
+    bbox: tuple[float, float, float, float]
+
+    @field_validator("bbox")
+    @classmethod
+    def finite(cls, v):
+        if not all(abs(x) < 1e6 for x in v):
+            raise ValueError("coordinates out of range")
+        return v
+
+
+class Boxes(BaseModel):
+    blocks: list[Box] = Field(max_length=1000)
+
+
+@app.put("/api/documents/{i}/layout/pages/{n}")
+def edit_page(i: str, n: int, new: Boxes):
+    """Boxes of a page as corrected by the user."""
+    lay = get_page(i, n)
+    if len({b.id for b in new.blocks}) < len(new.blocks):
+        fail(422, "box_repeated")
+    page = boxes.replace(lay, n, [b.model_dump() for b in new.blocks])
+    return {"boxes": boxes.signature(lay), "page": _page(page)}
+
+
+class Again(BaseModel):
+    turn: int | None = Field(None, ge=0, le=3)  # quarter turns clockwise, None: found by the app
+    cut: bool = True  # False: the whole image, with what is around the sheet
+
+
+@app.post("/api/documents/{i}/layout/pages/{n}/detect")
+def detect_page(i: str, n: int, o: Again):
+    lay = get_page(i, n)
+    if boxes.active(lay):
+        fail(409, "layout_busy")
+    return _state(engine.detect_page(i, n, o.turn, o.cut))
+
+
+@app.get("/api/documents/{i}/layout/pages/{n}.png")
+def layout_image(i: str, n: int):
+    get_page(i, n)
+    return FileResponse(boxes.image(i, n))
+
+
+@app.get("/api/documents/{i}/layout/thumbs/{n}.jpg")
+def layout_thumb(i: str, n: int):
+    get_page(i, n)
+    return Response(boxes.thumbnail(i, n), media_type="image/jpeg")
+
+
+class Options(BaseModel):
+    model: str = "paddleocr-vl"
     descriptions: bool = True
-    layout: str = Field("v4", pattern="^v[34]$")
+    descriptor: str = config.DESCRIPTOR["ref"]
     comparison: bool = False  # made for the comparison: it does not replace the result on screen
 
 
@@ -171,7 +292,12 @@ class Reference(BaseModel):
 
 @app.post("/api/documents/{i}/runs")
 def process(i: str, o: Options):
-    get_doc(i)
+    """Reads the boxes of the document with a model."""
+    lay = get_layout(i)
+    if lay["status"] != "done":
+        fail(409, "layout_not_done")
+    if not any(p["blocks"] for p in lay["pages"]):
+        fail(409, "no_boxes")
     spec = config.MODELS.get(o.model) or fail(404, "model_not_found")
     if spec["engine"] == "dmr":
         tags = dmr.available()
@@ -185,8 +311,8 @@ def process(i: str, o: Options):
 @app.get("/api/runs/{i}")
 def run(i: str):
     r = get_run(i)
-    pages = [{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "blocks", "columns")} | {"ready": p.get("ready", True), "compare": p.get("compare")} for p in r["pages"]]
-    return {**_summary(r), "pages": pages}
+    return {**_summary(r), "pages": [{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "image", "blocks", "columns")}
+                                     | {"ready": p.get("ready", True), "compare": p.get("compare")} for p in r["pages"]]}
 
 
 @app.post("/api/runs/{i}/reference")
@@ -219,8 +345,8 @@ def compare_image(i: str, n: int, view: Annotated[str, Path(pattern=r"^(original
 
 @app.post("/api/runs/{i}/cancel")
 def stop(i: str):
-    get_run(i)
-    engine.cancel(i)
+    if get_run(i)["status"] in ("queued", "running"):
+        engine.cancel(i)
     return {"ok": True}
 
 
@@ -248,14 +374,15 @@ def formatted(i: str, n: int):
     return Response(render.page_html(p, f"/api/runs/{i}/crops/"), media_type="text/html")
 
 
-@app.get("/api/runs/{i}/markdown", response_class=PlainTextResponse)
+@app.get("/api/runs/{i}/markdown")
 def md(i: str):
-    return render.markdown(get_run(i))
+    r = get_run(i)
+    return render.markdown_pages({**r, "pages": [p if p.get("ready", True) else {**p, "blocks": []} for p in r["pages"]]})  # the others are still being written
 
 
 @app.get("/api/runs/{i}/download/{fmt}")
 def download(i: str, fmt: str):
-    r = get_done(i)
+    r = get_composed(i)
     rdir = engine.run_dir(r)
     try:
         if fmt == "markdown":
@@ -266,7 +393,7 @@ def download(i: str, fmt: str):
         elif fmt in ("docx", "doc", "pdf"):
             data, ext = export.docx(r, rdir), "docx"
             if fmt != "docx":
-                data, ext = export.office(data, fmt), fmt
+                data, ext = export.office(data, fmt, r["pages"]), fmt
         elif fmt == "json":
             data, ext = json.dumps(run(i), ensure_ascii=False, indent=1).encode(), "json"
         else:
