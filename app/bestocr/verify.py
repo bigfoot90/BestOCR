@@ -1,4 +1,4 @@
-"""Ink covered by the boxes, and error against a correct text provided by the user."""
+"""Ink of a page, and error against a correct text provided by the user."""
 import re
 import unicodedata
 
@@ -25,24 +25,6 @@ def ink(img):
     m = max(2, int(0.012 * max(g.shape)))
     out[:m], out[-m:], out[:, :m], out[:, -m:] = False, False, False, False
     return out
-
-
-def ink_coverage(img, blocks):
-    """Share of the page ink that falls inside the blocks."""
-    m = ink(img)
-    total = m.sum()
-    if total < 100:
-        return None
-    mask, pad = np.zeros_like(m), max(4, max(m.shape) // 300)
-    for b in blocks:
-        x1, y1, x2, y2 = (int(v) for v in b["bbox"])
-        mask[max(0, y1 - pad):y2 + pad + 1, max(0, x1 - pad):x2 + pad + 1] = True
-    return round(float((m & mask).sum() / total), 4)
-
-
-def summary(pages):
-    cov = [p["ink"] for p in pages if p.get("ink") is not None]
-    return {"ink": round(min(cov), 4) if cov else None}
 
 
 def against_reference(pages, reference):

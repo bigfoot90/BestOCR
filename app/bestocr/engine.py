@@ -10,7 +10,7 @@ import uuid
 
 import httpx
 
-from . import captions, compare, config, dmr, formatting, imaging, layout, recon, similarity, textfmt, verify
+from . import captions, compare, config, dmr, formatting, imaging, layout, recon, similarity, textfmt
 from .messages import AppError, msg
 
 log = logging.getLogger("bestocr")
@@ -464,7 +464,6 @@ def _finish_page(img, page):
             top["type"] = "title"
     for b in page["blocks"]:
         b.pop("lines", None)
-    page["ink"] = verify.ink_coverage(img, page["blocks"])
 
 
 def _line_h(b):
@@ -632,6 +631,6 @@ def metrics(run, T, total):
         "layout_conf": rnd(sum(scores) / len(scores)) if scores else None,
         "agreement": rnd(textfmt.word_f1(text, " ".join(p["ref_text"] for p in run["pages"]))),
         "native_f1": rnd(textfmt.word_f1(text, native)),
-        **verify.summary(run["pages"]), **compare.summary(run["pages"]),
+        **compare.summary(run["pages"]),
         "described": sum(bool(b["description"]) for b in blocks),
     }

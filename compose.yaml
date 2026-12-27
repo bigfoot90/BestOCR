@@ -14,7 +14,7 @@ services:
       LAYOUT: ${LAYOUT:-v4}
       DESCRIPTOR_MODEL: ${DESCRIPTOR_MODEL:-}
       DECISION_MODEL: ${DECISION_MODEL:-}
-      SIMILARITY_METHOD: ${SIMILARITY_METHOD:-ocr}
+      SIMILARITY_METHOD: ${SIMILARITY_METHOD:-image}
     extra_hosts:
       # With Docker Engine on Linux, DMR listens on port 12434 of the host.
       - "model-runner.docker.internal:host-gateway"

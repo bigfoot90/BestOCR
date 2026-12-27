@@ -1,6 +1,7 @@
-"""Comparison between the rebuilt page and the deskewed original, both cropped to the boxes.
+"""Comparison between the image of the rebuilt page and the deskewed original, over the whole page.
 
-The two images go through the same reader (PP-OCRv6): what counts is the difference between the readings, not the text.
+It looks for the pieces of the original that were left out. Nothing is read again, unless SIMILARITY_METHOD=ocr: in that case
+both images also go through PP-OCRv6 and the two readings are compared.
 Descriptions, extracted data and transcriptions added by the app are left out of the compared page.
 """
 import copy
@@ -13,7 +14,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 from rapidfuzz.distance import Levenshtein
 
-from . import config, export, imaging, layout, recon, similarity, verify
+from . import config, export, layout, missing, recon, similarity, verify
 
 NOT_READ = config.VISUAL | {"formula"}  # crops identical to the original, or content PP-OCR cannot read
 BULLETS = re.compile("[•◦∘⚬∙▪▫■□●○。·]")  # PP-OCRv6 often misses or confuses bullet symbols, so they are left out of the comparison
@@ -55,13 +56,15 @@ def render(page, rdir):
         pdf.close()
 
 
-def mask(img, blocks, pad):
-    """Everything outside the boxes becomes white."""
-    out = np.full_like(img, 255)
-    for b in blocks:
-        x1, y1, x2, y2 = (int(v) for v in b["bbox"])
-        a = np.s_[max(0, y1 - pad):y2 + pad, max(0, x1 - pad):x2 + pad]
-        out[a] = img[a]
+def without(img, blocks, hidden, pad):
+    """The page with the boxes left out by the user painted white. What is in no box stays."""
+    out = img.copy()
+    for paint in (True, False):  # then the other boxes are put back, because boxes may overlap
+        for b in blocks:
+            if (b["type"] in hidden) == paint:
+                x1, y1, x2, y2 = (int(v) for v in b["bbox"])
+                a = np.s_[max(0, y1 - pad):y2 + pad, max(0, x1 - pad):x2 + pad]
+                out[a] = 255 if paint else img[a]
     return out
 
 
@@ -191,23 +194,21 @@ def _mark(img, boxes):
     return out
 
 
-def compare_page(page, rdir, hidden=(), judge=None):
-    """Compares a page, saves the images and returns the measures. judge: opinion of the decision model on the boxes."""
-    p = strip(page)
-    shown = [b for b in p["blocks"] if b["type"] not in hidden]
-    if not shown:
-        return None
-    img = cv2.imread(str(rdir / f"page-{page['n']}.png"))
-    pad = max(3, page["w"] // 300)
-    orig = mask(img, shown, pad)
-    # The reading made at the start still holds: only which lines fall in the chosen boxes changes.
-    lines = page.get("lines") or layout.ocr_lines(orig)
-    made, pos = render(p, rdir)  # whole page first, then hide: removing blocks earlier would move the others
-    boxes = rendered_boxes(p["blocks"], pos, made.shape)
-    for b in p["blocks"]:
-        if b["type"] in hidden:
-            x, y, x2, y2 = (max(0, int(v)) for v in boxes.pop(b["id"], (0, 0, 0, 0)))
-            made[y:y2, x:x2] = 255
+def _number(img, pieces):
+    """Frames the missing pieces and numbers them as in the list."""
+    out, s = img.copy(), max(0.5, img.shape[1] / 1300)
+    for i, p in enumerate(pieces, 1):
+        x1, y1, x2, y2 = p["bbox"]
+        cv2.rectangle(out, (x1 - 4, y1 - 4), (x2 + 4, y2 + 4), RED, max(2, round(3 * s)))
+        (w, h), _ = cv2.getTextSize(str(i), cv2.FONT_HERSHEY_SIMPLEX, 0.8 * s, 2)
+        x, y = max(0, x1 - w - 14), max(h + 8, y1 + h + 4)
+        cv2.rectangle(out, (x, y - h - 6), (x + w + 8, y + 6), RED, -1)
+        cv2.putText(out, str(i), (x + 4, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8 * s, (255, 255, 255), 2, cv2.LINE_AA)
+    return out
+
+
+def _read(orig, made, shown, boxes, lines):
+    """Reads both images with PP-OCRv6: character distance, characters and differing words."""
     kinds = {b["id"]: b["type"] for b in shown}
     places = {b["id"]: b["bbox"] for b in shown}
     la = assign(unmerge(orig, lines, places), shown, places)
@@ -222,29 +223,50 @@ def compare_page(page, rdir, hidden=(), judge=None):
         dist += d
         chars += max(len(" ".join(w["t"] for w in a)), len(" ".join(w["t"] for w in b)))
         diffs += [{"block": i, **f} for f in found]
+    return dist, chars, diffs
+
+
+def compare_page(page, rdir, hidden=(), judge=None):
+    """Compares a page, saves the images and returns the measures. judge: opinion of the decision model on the boxes."""
+    p = strip(page)
+    shown = [b for b in p["blocks"] if b["type"] not in hidden]
+    if p["blocks"] and not shown:  # a page without boxes is compared: everything on it is missing
+        return None
+    img = cv2.imread(str(rdir / f"page-{page['n']}.png"))
+    pad = max(3, page["w"] // 300)
+    orig = without(img, p["blocks"], hidden, pad)
+    made, pos = render(p, rdir)  # whole page first, then hide: removing blocks earlier would move the others
+    boxes = rendered_boxes(p["blocks"], pos, made.shape)
+    for b in p["blocks"]:
+        if b["type"] in hidden:
+            x, y, x2, y2 = (max(0, int(v)) for v in boxes.pop(b["id"], (0, 0, 0, 0)))
+            made[y:y2, x:x2] = 255
+    dist, chars, diffs = 0, 0, []
+    if config.SIMILARITY == "ocr":  # the reading of the original made at the start still holds
+        dist, chars, diffs = _read(orig, made, shown, boxes, page.get("lines") or layout.ocr_lines(orig))
     text = [b for b in shown if b["type"] not in NOT_READ and (b["text"] or b.get("table"))]
     if judge:  # opinions already given stay valid: only the boxes looked at change
         known = page.setdefault("judged", {})
         known.update(judge(orig, made, [b for b in text if b["id"] not in known], boxes))
-    # Common crop: the union of the boxes. The rebuilt page may continue further down.
-    x1, y1 = (max(0, int(min(b["bbox"][k] for b in shown)) - 3 * pad) for k in (0, 1))
-    x2, y2 = (int(max(b["bbox"][k] for b in shown)) + 3 * pad for k in (2, 3))
     ia, ib = verify.ink(orig), verify.ink(made)
+    pieces, found = missing.find(ia, ib, p["blocks"], boxes, page["dpi"], hidden)
+    # The rebuilt page may continue further down, on a second sheet.
     rows = np.flatnonzero(ib.any(axis=1))
-    end = max(y2, int(rows[-1]) + 3 * pad if len(rows) else 0)
-    ca, cb = np.s_[y1:y2, x1:x2], np.s_[y1:end, x1:x2]
-    out = {"dist": dist, "chars": chars, "text": round(max(0, 1 - dist / chars), 4) if chars else None,
-           "layout": layout_similarity(ia[ca], ib[cb]), "diffs": [{k: d[k] for k in ("block", "orig", "res")} for d in diffs]}
+    h = max(ia.shape[0], int(rows[-1]) + 3 * pad if len(rows) else 0)
+    out = {"dist": dist, "chars": chars, "text": round(max(0, 1 - dist / chars), 4) if chars else None, "found": found, "missing": pieces,
+           "layout": layout_similarity(ia, ib[:h]), "diffs": [{k: d[k] for k in ("block", "orig", "res")} for d in diffs]}
     if judge:
         out["judged"] = {b["id"]: known[b["id"]] for b in text if b["id"] in known}
-    h = end - y1
-    full = lambda m: np.vstack([m, np.zeros((h - m.shape[0], m.shape[1]), bool)]) if m.shape[0] < h else m
-    ma, mb = full(ia[ca]), full(ib[cb])
+    full = lambda m: np.vstack([m, np.zeros((h - m.shape[0], m.shape[1]), bool)]) if m.shape[0] < h else m[:h]
+    ma, mb = full(ia), full(ib)
     w = min(ma.shape[1], mb.shape[1])
     over = np.full((h, w, 3), 255, np.uint8)
     over[ma[:, :w]], over[mb[:, :w]], over[ma[:, :w] & mb[:, :w]] = RED, BLUE, (30, 30, 30)
-    views = {"original": _mark(orig, [x for d in diffs for x in d["a"]])[ca],
-             "result": _mark(made, [x for d in diffs for x in d["b"]])[cb], "overlay": over}
+    views = {"original": _number(_mark(orig, [x for d in diffs for x in d["a"]]), pieces),
+             "result": _mark(made, [x for d in diffs for x in d["b"]])[:h], "overlay": over}
+    for i, m in enumerate(pieces, 1):
+        x1, y1, x2, y2 = m["bbox"]
+        views[f"missing-{i}"] = orig[max(0, y1 - 6):y2 + 6, max(0, x1 - 6):x2 + 6]
     for k, v in views.items():
         cv2.imwrite(str(rdir / f"compare-{page['n']}-{k}.jpg"), v, [cv2.IMWRITE_JPEG_QUALITY, 85])
     return out
@@ -252,7 +274,10 @@ def compare_page(page, rdir, hidden=(), judge=None):
 
 def summary(pages):
     done = [p["compare"] for p in pages if p.get("compare")]
-    chars, lay = sum(c["chars"] for c in done), [c["layout"] for c in done if c["layout"] is not None]
+    mean = lambda values: round(sum(values) / len(values), 4) if values else None
+    given = lambda key: [c[key] for c in done if c.get(key) is not None]
+    chars = sum(c["chars"] for c in done)
     votes = [v >= similarity.SAME for c in done for v in c.get("judged", {}).values()]
-    return {"jev_sim": round(sum(votes) / len(votes), 4) if votes else None, "text_sim": round(max(0, 1 - sum(c["dist"] for c in done) / chars), 4) if chars else None,
-            "layout_sim": round(sum(lay) / len(lay), 4) if lay else None, "diffs": sum(len(c["diffs"]) for c in done) if done else None}
+    return {"found": mean(given("found")), "missing": sum(map(len, given("missing"))) if given("missing") else None, "layout_sim": mean(given("layout")),
+            "text_sim": round(max(0, 1 - sum(c["dist"] for c in done) / chars), 4) if chars else None,
+            "diffs": sum(len(c["diffs"]) for c in done) if chars else None, "jev_sim": mean(votes)}

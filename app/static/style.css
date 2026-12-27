@@ -96,6 +96,7 @@ button svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke
 .doc-block.selected{outline:2px solid #2456c7;outline-offset:3px}.empty{padding:2em}
 
 #pane-verify>p,#compare-metrics>p{margin:0 0 8px;color:var(--muted);max-width:90ch}#pane-verify .legend{padding:0 0 8px;align-items:center;flex-wrap:wrap}
+.missing{display:flex;flex-wrap:wrap;gap:12px;margin:8px 0 14px;padding:0 0 0 20px}.missing li{color:var(--muted)}.missing figure{margin:0}.missing figcaption{margin-bottom:4px}.missing img{display:block;max-width:min(320px,100%);max-height:160px;border:1px solid var(--line)}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 14px}.pair.one{grid-template-columns:minmax(0,1000px)}
 .pair figure{margin:0;min-width:0}.pair figcaption{color:var(--muted);margin-bottom:4px}.pair img{display:block;width:100%;border:1px solid var(--line)}
 #pane-verify table,#compare-metrics table{border-collapse:collapse;margin:0 0 12px}#pane-verify th,#pane-verify td{text-align:left;padding:5px 18px 5px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}

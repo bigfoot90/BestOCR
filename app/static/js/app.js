@@ -240,8 +240,8 @@ const seconds = (v) => `${num(v)} s`;
 const METRICS = [
   ["total_s", seconds], ["page_s", seconds], ["ocr_page_s", seconds], ["descriptions_s", (v, m) => seconds(m.times?.descriptions)],
   ["tok_s", (v) => v ? `${num(v)} tok/s` : t("na")], ["tokens", (v) => num(v, 0)], ["blocks", (v) => num(v, 0)], ["failed", (v) => num(v, 0)],
-  ["fallback", (v) => num(v, 0)], ["words", (v) => num(v, 0)], ["layout_conf", pct], ["text_sim", pct], ["layout_sim", pct],
-  ["diffs", (v) => num(v, 0)], ["jev_sim", pct], ["ink", pct], ["cer", pct], ["wer", pct], ["native_f1", pct],
+  ["fallback", (v) => num(v, 0)], ["words", (v) => num(v, 0)], ["layout_conf", pct], ["found", pct], ["missing", (v) => num(v, 0)], ["layout_sim", pct], ["text_sim", pct],
+  ["diffs", (v) => num(v, 0)], ["jev_sim", pct], ["cer", pct], ["wer", pct], ["native_f1", pct],
 ];
 function draw() {
   progress(); notices();
@@ -455,7 +455,7 @@ function drawVerify() {
   const hidden = new Set(S.run.hidden || []);
   const present = [...new Set(S.run.pages.flatMap((x) => x.blocks.map((b) => b.type)))];
   const groups = S.conf.groups.filter((g) => g.types.some((k) => present.includes(k)));
-  const wanted = present.filter((k) => S.hidden.has(k)), changed = !c || present.some((k) => hidden.has(k) !== S.hidden.has(k));
+  const wanted = present.filter((k) => S.hidden.has(k)), changed = !c?.missing || present.some((k) => hidden.has(k) !== S.hidden.has(k));
   const picks = el("div", {className: "legend"}, el("span", {}, t("verify_boxes")), ...groups.map((g) =>
     el("button", {ariaPressed: !groupHidden(g), onclick: () => { toggleGroup(g); drawVerify(); }}, swatch(g), groupName(g))));
   if (changed && done) picks.append(el("button", {disabled: wanted.length === present.length, onclick: guard(async () => {
@@ -466,15 +466,18 @@ function drawVerify() {
   const view = (k, name) => el("figure", {}, el("figcaption", {}, name), el("img", {src: runURL(`/compare/${p.n}/${k}.jpg?v=${[...hidden].join("-")}`), alt: name}));
   const overlay = el("input", {type: "checkbox", checked: S.overlay, onchange: () => { S.overlay = overlay.checked; drawVerify(); }});
   const block = (id) => p.blocks.find((b) => b.id === id);
+  const missingText = (m) => !m.block ? t("missing_outside") : m.found < 0.1 ? t("missing_box", {type: typeName(block(m.block).type)}) :
+    t("missing_part", {type: typeName(block(m.block).type), percent: Math.round((1 - m.found) * 100)});
   const table = (heads, rows) => el("table", {}, el("tr", {}, ...heads.map((h) => el("th", {scope: "col"}, h))), ...rows.map((r) => el("tr", {}, ...r.map((v) => el("td", {}, v)))));
   const low = Object.entries(c.judged || {}).filter(([, v]) => v < S.conf.jev_threshold);
   const judged = !c.judged ? [] : low.length ? [table([t("jev_check"), t("jev_text"), t("jev_probability")],
     low.map(([id, v]) => [typeName(block(id).type), (block(id).text || typeName("table")).slice(0, 90), pct(v)]))] : [el("p", {}, t("jev_ok"))];
   box.replaceChildren(picks,
-    el("p", {}, el("b", {}, t("verify_summary", {page: p.n, text: pct(c.text), layout: pct(c.layout)})), " ", t("verify_help")),
+    el("p", {}, el("b", {}, t(!c.missing ? "verify_old" : c.missing.length ? "verify_missing" : "verify_complete", {page: p.n, count: c.missing?.length, found: pct(c.found), layout: pct(c.layout)})), " ", t("verify_help")),
+    ...(c.missing?.length ? [el("ol", {className: "missing"}, ...c.missing.map((m, i) => el("li", {}, view(`missing-${i + 1}`, missingText(m)))))] : []),
     el("label", {className: "check"}, overlay, t("overlay")),
     S.overlay ? el("div", {className: "pair one"}, view("overlay", t("overlay_name"))) : el("div", {className: "pair"}, view("original", t("tab_original")), view("result", t("result"))),
-    c.diffs.length ? table([t("box"), t("in_original"), t("in_result")], c.diffs.map((d) => [typeName(block(d.block).type), d.orig || t("missing"), d.res || t("missing")])) : el("p", {}, t("no_diffs")),
+    ...(c.text == null ? [] : [el("p", {}, t("verify_text", {text: pct(c.text)})), c.diffs.length ? table([t("box"), t("in_original"), t("in_result")], c.diffs.map((d) => [typeName(block(d.block).type), d.orig || t("missing"), d.res || t("missing")])) : el("p", {}, t("no_diffs"))]),
     ...judged, el("p", {}, t("verify_visual")), reference);
 }
 function realError() {

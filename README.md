@@ -60,7 +60,7 @@ To add or change a model, edit `app/bestocr/models.yaml` and rebuild the image.
 1. The page is converted to an image at the chosen DPI and deskewed (pypdfium2, OpenCV).
 2. PP-DocLayoutV4 or V3, on onnxruntime, finds titles, text, tables, images, charts, formulas and stamps. If it cannot be downloaded, a less accurate fallback model included in the image is used, and the app says so.
 3. Each box is cropped and sent to the chosen model with the official prompt for its type. PP-StructureV3 is the exception: it analyses the whole page with its own layout.
-4. PP-OCRv6 small, on onnxruntime, measures lines and font sizes, and reads the two pages compared by the verification. If the chosen model fails on a text, the block uses this reading and declares it.
+4. PP-OCRv6 small, on onnxruntime, measures lines and font sizes. If the chosen model fails on a text, the block uses this reading and declares it.
 5. The formatting inside the text is measured on the scan, because the models return only the words (see [Formatting](#formatting)).
 6. The rebuilt page is compared with the original (see [Verification](#verification)).
 7. Qwen3-VL describes images, charts, signatures and stamps. Formulas and tables are described only if their transcription failed or is incomplete, because otherwise their content is already in the document. Images and charts that already have their own caption are skipped (see [Captions](#captions)). The same model is used whatever OCR model is chosen.
@@ -133,29 +133,28 @@ If DMR refuses the automatic call, the app goes on and shows a warning with the 
 
 ## Verification
 
-The true content of a document is unknown, so the app compares two images: the deskewed original and the rebuilt page, rendered as in the PDF you download. At the end of a run:
+The main risk is losing a piece of the document. At the end of a run the app compares two images of the whole page: the deskewed original and the rebuilt page, rendered as in the PDF you download. Nothing is read again.
 
-1. Descriptions and data extracted from charts are removed from the compared copy. They stay in the downloaded files.
-2. Both pages are cropped to the boxes, and everything outside becomes white.
-3. The same OCR (PP-OCRv6) reads both, and the two readings are compared. The original is deskewed and read only once, at the start of the run, and the verification reuses that result.
+1. Descriptions and data extracted from charts are removed from the compared copy, because they are not in the original. They stay in the downloaded files.
+2. Outside the boxes, any group of ink in the original is a missing piece. Specks, lone lines and page frames are ignored.
+3. For each box, the amount of ink in the original is compared with the ink of the same block in the rebuilt page. Position does not matter, because a paragraph may wrap differently.
 
-The **Verifica** tab shows the two pages side by side or overlaid, highlights the points read differently and lists them. The type buttons leave some boxes out: after choosing, press **Ricalcola con questi riquadri** (recompute).
+The **Verifica** tab shows the missing pieces, cut out from the original and numbered on it, then the two pages side by side or overlaid. The type buttons leave some boxes out: after choosing, press **Ricalcola con questi riquadri** (recompute).
 
-- **Same text as the original**: share of equal characters in the two readings, spaces included. Formulas and pictures are left out.
+- **Content found**: share of the original ink that is also in the rebuilt page.
+- **Missing pieces**: how many parts of the original are absent, wholly or in part.
 - **Similar layout**: how much the ink falls in the same areas of the sheet, with a tolerance of about 2.5 mm on an A4.
-- **Covered ink**: share of the original ink that falls inside a box. A low value means skipped content, which the comparison cannot see.
 - **CER and WER**: percentage of wrong characters (*Character Error Rate*) and words (*Word Error Rate*). They are the real error, computed only if you paste the correct text.
 
-The estimate has two limits. If the reader misreads the original, it can report a difference that does not exist. If the model and the reader make the same mistake, the difference is not seen: this is more likely with PP-StructureV3, which belongs to the same family, and with blocks read by the classic OCR.
+A box is reported when it has lost about 15-20% of its text (25% if it has up to three lines), 35% of a table, or 60% of a formula or picture. Smaller losses, such as a few words in a paragraph or one row of a large table, are not seen. The comparison does not say whether the words are right: for that see `ocr` below.
 
-Formulas, pictures, charts, signatures and stamps must be checked by eye.
+### Checking the words too
 
-### Similarity with the decision model
+`SIMILARITY_METHOD` adds a second check to the comparison described above:
 
-`SIMILARITY_METHOD` chooses how similarity is estimated:
-
-- `ocr` (default): the comparison described above.
-- `jev`: in addition, the decision model looks at each text box in the original and in the result and says whether the text is the same. The interface shows one more metric and, in the **Verifica** tab, the list of boxes to check.
+- `image` (default): no other check.
+- `ocr`: PP-OCRv6 also reads both images, and the two readings are compared character by character. It finds misread words. If the reader misreads the original it can report a difference that does not exist, and if the model and the reader make the same mistake the difference is not seen: this is more likely with PP-StructureV3, which belongs to the same family.
+- `jev`: the decision model looks at each text box in the original and in the result and says whether the text is the same. The interface shows one more metric and, in the **Verifica** tab, the list of boxes to check.
 
 Measured on 54 pairs of boxes, in Italian and Polish, 36 of them altered on purpose (one character changed or one word removed):
 
@@ -186,7 +185,7 @@ Copy `.env.example` to `.env`, change only what you need, then run `docker compo
 | `LAYOUT` | `v4` | initial layout, `v4` or `v3` |
 | `DESCRIPTOR_MODEL` | Qwen3-VL 2B | another DMR vision model, for example `ai/qwen3-vl:4B-UD-Q4_K_XL` |
 | `DECISION_MODEL` | Jev-Vision 2B | another model to recognise captions |
-| `SIMILARITY_METHOD` | `ocr` | `jev` adds the opinion of the decision model to the verification |
+| `SIMILARITY_METHOD` | `image` | `ocr` or `jev` add a check on the words to the verification |
 | `DMR_URL` | port 12434 of the host | address of Model Runner |
 | `FORMULA_MODEL` | `PP-FormulaNet_plus-S` | formula model of PP-StructureV3 |
 

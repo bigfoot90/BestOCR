@@ -213,8 +213,8 @@ def _page(tmp_path, word):
     return {"n": 1, "w": 1000, "h": 1400, "dpi": 120, "blocks": blocks, "columns": []}
 
 
-def test_comparison_with_original(tmp_path):
-    from bestocr import compare
+def test_comparison_with_original(tmp_path, monkeypatch):
+    monkeypatch.setattr(compare.config, "SIMILARITY", "ocr")
     ok = compare.compare_page(_page(tmp_path, "125"), tmp_path)
     assert ok["text"] == 1 and ok["diffs"] == [] and ok["layout"] > 0.8  # descriptions do not count
     assert (tmp_path / "compare-1-overlay.jpg").exists()
@@ -223,8 +223,34 @@ def test_comparison_with_original(tmp_path):
     assert compare.compare_page(_page(tmp_path, "125"), tmp_path, ("image", "text")) is None
 
 
+def test_missing_pieces_are_found_without_reading(tmp_path, monkeypatch):
+    monkeypatch.setattr(compare.config, "SIMILARITY", "image")
+    monkeypatch.setattr(compare.layout, "ocr_lines", lambda img: pytest.fail("nothing must be read again"))
+    page = _page(tmp_path, "125")
+    out = compare.compare_page(page, tmp_path)
+    assert [m["block"] for m in out["missing"]] == [None] and out["found"] < 1 and out["text"] is None  # the line in no box
+    x1, y1, x2, y2 = out["missing"][0]["bbox"]
+    assert x1 < 110 and x2 > 400 and 1150 < y1 < y2 < 1220 and (tmp_path / "compare-1-missing-1.jpg").exists()
+    page["blocks"][1]["bbox"] = [0, 0, 5, 5]  # now the image is in no box either
+    assert len(compare.compare_page(page, tmp_path)["missing"]) == 2
+    empty = compare.compare_page({**page, "blocks": []}, tmp_path)
+    assert len(empty["missing"]) == 3 and empty["found"] == 0
+
+
+def test_a_shorter_block_is_reported():
+    from bestocr import missing
+    a, b = np.zeros((1000, 800), bool), np.zeros((1000, 800), bool)
+    blocks = [B(f"p1b{i}", "text", [100, i * 200, 700, i * 200 + 120], "x", style={"size": 11}) for i in range(4)]
+    for i in range(4):
+        for row in range(5):
+            a[i * 200 + row * 24 + 4:i * 200 + row * 24 + 14, 100:700:2] = True
+            b[i * 200 + row * 24 + 4:i * 200 + row * 24 + 14, 100:680:2] = i != 2 or row < 4  # the last row of one is lost
+    a[900:903, 300:303] = a[950, 100:700] = True  # a speck and a line do not count
+    pieces, found = missing.find(a, b, blocks, {k["id"]: k["bbox"] for k in blocks}, 150)
+    assert [p["block"] for p in pieces] == ["p1b2"] and 0.7 < pieces[0]["found"] < 0.87 and 0.9 < found < 1
+
+
 def test_layout_similarity():
-    from bestocr import compare
     a = np.zeros((800, 800), bool)
     a[100:200, 100:400] = True
     assert compare.layout_similarity(a, a) == 1 and compare.layout_similarity(a, a[::-1]) == 0
@@ -236,16 +262,6 @@ def test_cer_wer():
     assert verify.against_reference(pages, "il  gatto\nnero")["cer"] == 0
     r = verify.against_reference(pages, "il gatto vero")
     assert r["wer"] == round(1 / 3, 4) and 0 < r["cer"] < 0.1
-
-
-def test_ink_coverage():
-    from bestocr import verify
-    img = np.full((1000, 800, 3), 255, np.uint8)
-    img[100:120, 100:400] = 0
-    img[500:520, 100:400] = 0
-    one = [{"bbox": [90, 90, 410, 130]}]
-    assert abs(verify.ink_coverage(img, one) - 0.5) < 0.05
-    assert verify.ink_coverage(img, one + [{"bbox": [90, 490, 410, 530]}]) == 1
 
 
 @pytest.mark.parametrize("codes,calls,warn", [([202], 1, False), ([409, 202], 2, False), ([500], 1, True), ([409, 409], 2, True)])

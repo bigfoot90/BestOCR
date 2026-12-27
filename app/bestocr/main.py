@@ -4,11 +4,11 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 
 import cv2
-from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Path, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -185,7 +185,7 @@ def process(i: str, o: Options):
 @app.get("/api/runs/{i}")
 def run(i: str):
     r = get_run(i)
-    pages = [{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "blocks", "columns")} | {"ready": p.get("ready", True), "ink": p.get("ink"), "compare": p.get("compare")} for p in r["pages"]]
+    pages = [{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "blocks", "columns")} | {"ready": p.get("ready", True), "compare": p.get("compare")} for p in r["pages"]]
     return {**_summary(r), "pages": pages}
 
 
@@ -212,7 +212,7 @@ def check(i: str, c: Check):
 
 
 @app.get("/api/runs/{i}/compare/{n}/{view}.jpg")
-def compare_image(i: str, n: int, view: Literal["original", "result", "overlay"]):
+def compare_image(i: str, n: int, view: Annotated[str, Path(pattern=r"^(original|result|overlay|missing-\d+)$")]):
     p = engine.run_dir(get_run(i)) / f"compare-{n}-{view}.jpg"
     return FileResponse(p, headers={"Cache-Control": "no-cache"}) if p.exists() else fail(404, "comparison_not_found")
 
