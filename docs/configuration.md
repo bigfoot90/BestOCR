@@ -106,7 +106,7 @@ The app recognises the kind of server by itself:
 - **Download**: from the interface, as for Docker Model Runner. The files come from Hugging Face.
 - **Memory**: one model at a time, about 3 GB for Qwen3-VL 2B while it works. It leaves the memory after 60 seconds without requests. With `--models-max 2` in the command of the container two stay loaded together.
 - **Context**: 8192 tokens for every model. To run PaddleOCR-VL here, `--ctx-size 16384` is the value of its guide.
-- **Processor only**: the image `ghcr.io/ggml-org/llama.cpp:server` has no CUDA nor Vulkan, and `--device none` makes sure of it.
+- **Processor only**: `--device none`, in the command of the container, keeps every model away from the graphics card. The image is the one of `jev`, which can use a card through Vulkan.
 
 For example, GLM-OCR on the processor, beside the models on Docker Model Runner:
 

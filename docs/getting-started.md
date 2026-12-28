@@ -26,7 +26,7 @@ docker model pull hf.co/prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K
 docker model pull hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
 ```
 
-On first use the app downloads the layout model (about 135 MB) and the `structure` container downloads the PP-StructureV3 models. The `llama-cpu` container downloads the model of the descriptions, 1.95 GB, when you press its button in the interface. The `jev` container uses the image of Docker Model Runner, 355 MB if it is not on the computer yet, and downloads its model only if you [ask for it](verification.md#the-two-jev-models). After that the network is no longer needed. Documents never leave the computer, unless you write [the address of another one](configuration.md#where-the-models-run) before a model, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
+On first use the app downloads the layout model (about 135 MB) and the `structure` container downloads the PP-StructureV3 models. The `llama-cpu` container downloads the model of the descriptions, 1.95 GB, when you press its button in the interface. The `jev` container downloads its model only if you [ask for it](verification.md#the-two-jev-models). Both use the image of Docker Model Runner, 355 MB if it is not on the computer yet. After that the network is no longer needed. Documents never leave the computer, unless you write [the address of another one](configuration.md#where-the-models-run) before a model, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
 
 ## Read a document
 
