@@ -1076,7 +1076,7 @@ def test_models_that_read_the_formulas_of_structure(monkeypatch, scanned):
     client, doc, url, _ = scanned
     c, sent = engine.config, []
     every = [m["id"] for m in c._REGISTRY["formulas"]]
-    assert list(c.formulas("")) == list(c.formulas("wrong")) == every and every[0] == "pp-formulanet-plus-s"
+    assert list(c.formulas("")) == list(c.formulas("wrong")) == every and every[0] == "pp-formulanet-s"
     assert list(c.formulas("PP-FormulaNet_plus-M, wrong,,unimernet")) == ["pp-formulanet-plus-m", "unimernet"]  # the names of PaddleOCR are good too
     assert {"key": "name_not_known", "args": {"variable": "FORMULA_MODELS", "model": "wrong", "names": ", ".join(every)}} in c.PROBLEMS
     monkeypatch.setattr(c, "FORMULAS", c.formulas("pp-formulanet-plus-m,unimernet"))

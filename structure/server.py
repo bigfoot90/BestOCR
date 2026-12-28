@@ -103,7 +103,7 @@ def read(pipeline, img, boxes):
 
 
 @app.post("/read")
-def read_boxes(file: UploadFile, boxes: str = Form(), language: str = Form("it"), formula: str = Form("PP-FormulaNet_plus-S")):
+def read_boxes(file: UploadFile, boxes: str = Form(), language: str = Form("it"), formula: str = Form("PP-FormulaNet-S")):
     """boxes: JSON list of {label, bbox}. formula: name of the model that reads the formulas. Returns their contents in the same order."""
     global last
     img = cv2.imdecode(np.frombuffer(file.file.read(), np.uint8), cv2.IMREAD_COLOR)

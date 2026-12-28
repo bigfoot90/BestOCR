@@ -134,7 +134,8 @@ button svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke
 .page tr{height:var(--row)}.page td,.page th{vertical-align:middle}.page .description{background:#f1f3f5;color:#444;font-size:max(1.35cqw,10px);line-height:1.4;padding:.5em .7em;margin:.5em 0}
 .page .pending{display:flex;align-items:center;gap:.6em;color:#666}.spinner{width:1.1em;height:1.1em;flex:none;border:2px solid #b9c0ca;border-top-color:#2456c7;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.spinner{animation-duration:4s}}
-.page .display{text-align:center;overflow-x:auto}
+/* A formula wider than its box goes out on both sides: it must not be cut. In the content mode it scrolls. */
+.page .display{display:flex;justify-content:center}.page .katex-display{flex:none}.page .written .display{display:block;overflow-x:auto}
 /* Content only: a plain text, with nothing of the look of the original. */
 .page .written{padding:5cqw 6cqw;font-size:max(1.7cqw,11px);line-height:1.5}.written>*+*{margin-top:.8em!important}.written :is(h1,h2,h3,h4){margin:0;font-weight:700;line-height:1.25}.written h1{font-size:1.5em}.written h2{font-size:1.25em}.written :is(h3,h4){font-size:1.08em}.written :is(h1,h2,h3,h4):not(:first-child){margin-top:1.3em!important}
 .written :is(ul,ol){margin:0;padding-left:1.8em}.written tr{height:auto}.written th{background:#f1f3f5}.written blockquote{margin:0;background:#f1f3f5;color:#333;font-size:.94em;padding:.6em .8em}.written blockquote>*+*{margin-top:.5em!important}.written blockquote table{background:#fff}.written pre{white-space:pre-wrap}
