@@ -7,7 +7,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 from PIL import Image, ImageOps
 
-Image.MAX_IMAGE_PIXELS = 120_000_000
+Image.MAX_IMAGE_PIXELS = 310_000_000  # Pillow stops at twice as many: an A4 page at 2400 DPI has 557 million
 A4_IN = (8.27, 11.69)
 
 
@@ -76,6 +76,19 @@ def resolution(path, sheet=A4_IN):
         doc.close()
 
 
+def _reduced(im, native, dpi):
+    """(image, its resolution): smaller by a whole number of times, before its colours are made. At 2400 DPI they would take gigabytes."""
+    width, times = im.width, int(native / dpi + 0.01)  # files write 2399.99 for 2400
+    if times < 2:
+        return im, native
+    im.draft(None, (im.width // times, im.height // times))  # a JPEG can be opened already smaller
+    if im.mode in ("1", "P"):
+        im = im.convert("L" if im.mode == "1" else "RGBA")
+    if (left := int(times * im.width / width)) > 1 and im.mode in ("L", "LA", "RGB", "RGBA", "CMYK"):
+        im = im.reduce(left)
+    return im, native * im.width / width
+
+
 def load_page(path, i, dpi, sheet=A4_IN):
     """Returns (BGR image, actual dpi, text already in the PDF or '', whether the dpi are certain)."""
     if is_pdf(path):
@@ -91,8 +104,9 @@ def load_page(path, i, dpi, sheet=A4_IN):
         finally:
             doc.close()
     with Image.open(path) as im:
-        im = ImageOps.exif_transpose(im)
         native, guess = _image_native(im, sheet)
+        im, native = _reduced(im, native, dpi)
+        im = ImageOps.exif_transpose(im)
         if im.mode in ("RGBA", "LA", "P"):
             im = im.convert("RGBA")
             bg = Image.new("RGBA", im.size, "white")

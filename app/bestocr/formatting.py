@@ -5,18 +5,20 @@ classic OCR say where each word is; the words stay those of the chosen model.
 """
 import re
 import statistics
+from math import log
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 from rapidfuzz.distance import Levenshtein
 
-from . import config, recon, textfmt
+from . import config, imaging, layout, recon, textfmt
 
 GLYPHS = "-•–—*·∙●○∘⚬■□▪▫◦‣▸►➢✓❖°oO"  # how OCR models write a bullet
 ORDERED = re.compile(r"(?:\d{1,3}|[a-z]|[ivxl]{1,5})[.)]|\((?:\d{1,3}|[a-z])\)|\d{1,2}(?:\.\d{1,2}){1,3}\.?")
 WORD = re.compile(r"(?:\$\$?[^\n]+?\$\$?|\\\([^\n]+?\\\)|\S)+")  # a formula inside the text stays in one piece
 SLANTS = np.linspace(-0.08, 0.36, 12)
+FINE = 200  # DPI: the look of the words is measured at this resolution at most. Above it a scan has more blur than detail
 
 
 def tokens(text):
@@ -51,13 +53,12 @@ def rows_of(words, lines):
 
 
 def darkness(img):
-    """Ink between 0 and 1, with paper and ink levels taken from the image itself, and the contrast between the two."""
+    """Ink, about 0 to 1, with paper and ink levels taken from the image itself, and the contrast between the two."""
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    paper, ink = np.median(g), np.percentile(g, 1)
-    if paper < 128:  # light text on a dark background
-        ink = np.percentile(g, 99)
+    # Not the median for the paper: blurred bold capitals and their halo can take more than half of a row.
+    paper, ink = np.percentile(g, (80, 1) if np.median(g) >= 128 else (20, 99))  # the second for light text on a dark background
     contrast = paper - ink if abs(paper - ink) > 20 else 255
-    d = np.clip((paper - g) / contrast, 0, 1)
+    d = np.maximum((paper - g) / contrast, 0)  # a few points can be above 1: cutting them would take ink away from some rows only
     d[d < 0.15] = 0
     return d, abs(float(contrast)) / 255
 
@@ -67,6 +68,68 @@ def _runs(d, level=0.35):
     on = np.concatenate([[0], (d.max(axis=0) > level).astype(np.int8), [0]]) if d.size else np.zeros(2, np.int8)
     step = np.diff(on)
     return list(zip(np.flatnonzero(step == 1).tolist(), np.flatnonzero(step == -1).tolist()))
+
+
+def _reduce(img, k):
+    return cv2.resize(img, (max(1, round(img.shape[1] * k)), max(1, round(img.shape[0] * k))), interpolation=cv2.INTER_AREA) if k < 1 else img
+
+
+def underlines(d, em, text):
+    """Takes the lines under the words out of d, the ink of a row, and returns their extents. text: where the row starts and ends."""
+    top, long = int(0.6 * len(d)), np.ones((1, max(8, round(0.9 * em))), np.uint8)  # higher up it is not an underline
+    ruled = lambda m: cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, long)
+    low, ink = d[top:], d.copy()
+    row = lambda y, x: ink[np.clip(np.round(y).astype(int), 0, len(d) - 1), x]
+    n, part, box, _ = cv2.connectedComponentsWithStats(ruled(low > 0.3), connectivity=8)
+    solid = np.zeros(low.shape, bool)
+    for i in range(1, n):  # blur joins the feet of the letters too, but they are not as even as a line
+        x, _, w, _, _ = box[i]
+        own = np.where(part == i, low, 0)
+        solid |= ruled(own > 0.8 * np.median(own[:, x:x + w].max(axis=0))) > 0
+    n, part, box, _ = cv2.connectedComponentsWithStats(solid.astype(np.uint8), connectivity=8)
+    found = []
+    for i, (x, _, w, h, _) in enumerate(box[1:], 1):
+        if h > 0.2 * em + 0.01 * w:  # not a line: the sheet may be a little askew
+            continue
+        cols = np.arange(x, x + w)
+        first = top + np.argmax(part[:, cols] == i, axis=0)
+        last = len(d) - 1 - np.argmax(part[::-1, cols] == i, axis=0)
+        above = [float(row(first - k, cols).mean()) for k in range(max(2, round(0.42 * em)), -1, -1)]
+        if max(np.maximum.accumulate(above) - above) < 0.05:  # no lighter row between the letters and the line: it is their feet
+            continue
+        if w < 2.5 * em:  # long enough to be the feet of a few letters: it has to be lower than those of the rest of the row
+            rest = np.delete(ink, np.s_[max(0, x - 2):x + w + 2], axis=1).sum(axis=1)
+            feet = np.flatnonzero(rest > 0.5 * rest.max())
+            if len(feet) and rest.max() > em and np.median(first + last) / 2 < feet[-1] + 0.06 * em:
+                continue
+        found.append((cols, first, last))
+    out = []
+    while found:
+        found.sort(key=lambda f: -len(f[0]))
+        cols, first, last = found[0]
+        slope, y = np.polyfit(cols, (first + last) / 2, 1) if len(cols) > 4 * em else (0, float(np.median(first + last) / 2))
+        at = lambda x: y + slope * x
+        found = [f for f in found[1:] if abs(np.median((f[1] + f[2]) / 2 - at(f[0]))) > 0.12 * em]
+        # The same line goes on where a descender or a darker letter hid it.
+        every = np.arange(d.shape[1])
+        on = np.max([row(at(every) + k, every) for k in (-1, 0, 1)], axis=0) > 0.75 * np.median(row(at(cols), cols))
+        on = cv2.morphologyEx(on[None].astype(np.uint8), cv2.MORPH_CLOSE, np.ones((1, 2 * round(0.15 * em) + 1), np.uint8))
+        half = max(1.0, float(np.median(last - first)) / 2)
+
+        def edge(side):
+            """How far the blurred line goes: to the first row almost without ink, or to the lightest one before the letters."""
+            v = [np.percentile(row(at(cols) + side * (half + k), cols), 25) for k in range(1, max(3, round(0.2 * em)))]
+            return half + next((k for k, q in enumerate(v) if q < 0.15), int(np.argmin(v)))
+
+        up, down = edge(-1), edge(1)
+        for x, end in _runs(ruled(on).astype(np.float32)):
+            for a in range(x, end):
+                y1, y2 = max(1, round(at(a) - up)), min(len(d), round(at(a) + down) + 1)
+                d[y1:y2, a] = 0
+                d[y1:max(y1, round(at(a) - half)), a] = ink[y1 - 1, a]  # what touches the line goes on straight
+            if x > text[0] - em and end < text[1] + em:  # a longer one is the edge of a frame
+                out.append((x, end))
+    return out
 
 
 def split_words(runs, widths, space, height):
@@ -151,32 +214,104 @@ _samples = {}
 
 
 def _look(words, serif, dpi):
-    """Sets w["i"] and w["r"], the stroke width compared to the regular one; None if the word does not tell.
+    """Compares each word with the known fonts. None if the word has nothing to measure.
 
-    w["r2"] is the same for the amount of ink, which still tells when the strokes are about one pixel wide.
+    w["lean"]: 0 upright, 1 italic; w["gap"] tells how different the two are.
+    w["ink"], w["wide"]: logarithm of the ink and of the stroke width compared to the regular font; w["heavy"], w["thick"]: the same for the bold one.
     """
     for w in words:
         px = max(8, round(w["size"] * dpi / 72))
-        up, lean = (_sample(w["t"], px, serif, False, i) for i in (False, True))
-        w["i"] = w["r"] = None
-        if not up or not lean or w["math"] or not re.search(r"\w", w["t"]):
+        up, it = (_sample(w["t"], px, serif, False, i) for i in (False, True))
+        ink, w["lean"], w["ink"] = w["ink"], None, None
+        if not up or not it or w["math"] or not re.search(r"\w", w["t"]) or not min(ink, w["stroke"], w["slant"], up[1], it[1]) > 0:
             continue
-        if lean[1] > 1.2 * up[1]:
-            w["i"] = w["slant"] > (lean[1] * up[1]) ** 0.5
-        base = lean if w["i"] else up
-        heavy = _sample(w["t"], px, serif, True, bool(w["i"]))
-        w["r"], w["heavy"] = w["stroke"] / base[0], heavy[0] / base[0]
-        w["r2"], w["heavy2"] = w["ink"] / base[2] * (px / (w["size"] * dpi / 72)) ** 2, heavy[2] / base[2]
+        if it[1] > 1.2 * up[1]:
+            w["lean"], w["gap"] = log(w["slant"] / up[1]) / log(it[1] / up[1]), log(it[1] / up[1])
+        base = it if (w["lean"] or 0) > LEANING else up
+        bold = _sample(w["t"], px, serif, True, base is it)
+        w["wide"], w["thick"] = log(w["stroke"] / base[0]), max(0.05, log(bold[0] / base[0]))
+        w["ink"], w["heavy"] = log(ink / base[2] * (px / (w["size"] * dpi / 72)) ** 2), max(0.1, log(bold[2] / base[2]))
 
 
-def _agree(words, key):
-    """Words too short to tell take the style shared by their neighbours."""
-    known = [w[key] for w in words]
-    for i, w in enumerate(words):
-        if w[key] is None:
-            a = next((v for v in reversed(known[:i]) if v is not None), None)
-            z = next((v for v in known[i + 1:] if v is not None), None)
-            w[key] = bool(a if z is None else z if a is None else a and z)
+def _letters(w):
+    return len(re.sub(r"\W", "", w["t"]))
+
+
+def _bold_rows(rows, serif):
+    """Share of the rows whose words are as wide as in the bold font, whatever the ink; None if the font of the page is too different."""
+    fits = []
+    for r in rows:
+        words = [w for w in r["words"] if len(w["t"]) > 2 and not w["math"]]
+        if len(words) > 3:
+            err = []
+            for bold in (False, True):
+                k = np.log([(w["x2"] - w["x1"]) / max(1, recon.text_width(w["t"], 10, serif, bold)) for w in words])
+                err.append(float(np.abs(k - np.median(k)).mean()))
+            fits.append(err)
+    if len(fits) < 2 or np.median([min(e) for e in fits]) > 0.022:
+        return None
+    return float(np.mean([1 / (1 + np.exp((b - a) / 0.002)) for a, b in fits]))
+
+
+def _weights(rows, serif):
+    """What regular words measure on this page, and how much bold ones add to it.
+
+    Worn strokes are thicker and bold ones may be only a little more so, and a page can be mostly in bold: the two weights are looked for
+    together, among all the words, instead of taking the usual one as regular.
+    """
+    words = [w for r in rows for w in r["words"] if w["ink"] is not None]
+    long = [w for w in words if _letters(w) > 2] or words
+    if not long:
+        return {"ink": 0, "wide": 0, "step": 1, "contrast": 1}
+    ink, heavy = (np.array([w[k] for w in long]) for k in ("ink", "heavy"))
+    near = lambda v: np.exp(-0.5 * (v / 0.05) ** 2)
+    share, best = _bold_rows(rows, serif), None
+    for regular in np.arange(-0.45, 0.75, 0.01):
+        a = near(ink - regular)
+        for step in (0.4, 0.5, 0.6, 0.75, 0.9, 1.05):
+            b = near(ink - regular - step * heavy)
+            for p in (0.03, 0.3, 0.7, 0.97):
+                fit = np.log((1 - p) * a + p * b + 1e-3).sum() - 0.5 * ((regular - 0.1) / 0.15) ** 2 - (p > 0.9) * 4 - max(0, 0.6 - step) * 40
+                if share is not None:
+                    fit -= 20 * abs(float((b > a).mean()) - share)
+                if best is None or fit > best[0]:
+                    best = fit, regular, step
+    _, regular, step = best
+    plain = [w for w in long if w["ink"] < regular + step * w["heavy"] / 2]
+    of = lambda k, usual: statistics.median(w[k] for w in plain) if plain else usual
+    return {"ink": regular, "wide": of("wide", regular), "step": step, "contrast": of("contrast", 1)}
+
+
+LEANING = 0.6  # between upright, 0, and italic, 1
+
+
+def _evidence(w, page, coloured=False):
+    """How likely the word is bold and italic: above 0 yes, below no. Short words tell less."""
+    n, out = max(1, _letters(w)), {"b": 0.0, "i": 0.0}
+    if w["ink"] is not None:
+        if coloured and w["contrast"] < 0.85 * page["contrast"]:  # grey or coloured text has less ink whatever its weight
+            v = (w["wide"] - page["wide"]) / w["thick"] / page["step"]
+        else:
+            v = (w["ink"] - page["ink"]) / w["heavy"] / page["step"]
+        out["b"] = (v - 0.5) / (0.12 + 0.25 / n) ** 2
+    if w["lean"] is not None:
+        out["i"] = (w["lean"] - LEANING) / ((0.15 + 0.15 / n) ** 2 + (0.05 / w["gap"]) ** 2)  # A, V and W lean both ways
+    return out
+
+
+def _settle(rows, key):
+    """Style of every word of a block. A change needs evidence: a short word alone does not differ from its neighbours for a slip of the measure."""
+    cost, back = [0.0, 0.0], []
+    words = [(w, i == 0) for r in rows for i, w in enumerate(r["words"])]
+    for w, first in words:
+        change = 1.5 if first else 3
+        came = [0 if cost[0] >= cost[1] - change else 1, 1 if cost[1] >= cost[0] - change else 0]
+        back.append(came)
+        v = max(-10.0, min(10.0, w["clue"][key])) / 2
+        cost = [cost[came[k]] - (change if came[k] != k else 0) + (v if k else -v) for k in (0, 1)]
+    k = int(cost[1] > cost[0])
+    for (w, _), came in zip(reversed(words), reversed(back)):
+        w[key], k = bool(k), came[k]
 
 
 # ---- Rows, with their words ----
@@ -199,6 +334,8 @@ def _bullet(d, runs, em, first):
     c = d[:, x1:x2]
     ys = np.flatnonzero(c.max(axis=1) > 0.2)
     h = ys[-1] - ys[0] + 1
+    if not 0.25 < (ys[0] + h / 2) / len(c) < 0.85 or ys[0] == 0:  # the foot of a number of the row above
+        return None
     if h > 0.6 * em or first in "oO" and h > 0.47 * em and gap < 0.7 * em:  # a letter, such as the Italian "o" (or)
         return None
     if w > 1.8 * h:
@@ -217,6 +354,36 @@ def _bullet(d, runs, em, first):
     return ("▪" if square * c.max() > 0.56 else "•"), x2
 
 
+def _unread(runs, words, em, serif):
+    """How many intervals, at the start of a row, are ink that the text does not have: a number set apart, as in "4)   that he can"."""
+    n = next((i + 1 for i, (a, z) in enumerate(zip(runs, runs[1:])) if z[0] - a[1] > 0.4 * em), 0)
+    if not n or len(words) < 2 or runs[n - 1][1] - runs[0][0] > 1.8 * em:
+        return 0
+
+    widths = [max(1, recon.text_width(w, 10, serif)) for w in words]
+    misfit = lambda runs: _misfit(words, widths, split_words(runs, widths, recon.text_width(" ", 10, serif), em / 0.78))
+    return n if misfit(runs[n:]) < 0.5 * misfit(runs) else 0
+
+
+def _misfit(words, widths, boxes):
+    """How far the words are from the widths the fonts give them: about 0.02 if they are in the right places."""
+    k = np.log([(z - a) / v for w, v, (a, z) in zip(words, widths, boxes or []) if z > a and len(w) > 1] or [1, 9])
+    return float(np.abs(k - np.median(k)).mean())
+
+
+def _boxes(d, runs, words, widths, space, height):
+    """Where each word is. Blur can close the space between two words: if they do not fit, they are looked for in the darkest part of the ink."""
+    boxes = split_words(runs, widths, space, height)
+    error = _misfit(words, widths, boxes)
+    for level in (0.5, 0.65) if error > 0.06 else ():
+        inner = [(a + runs[0][0], z + runs[0][0]) for a, z in _runs(d[:, runs[0][0]:runs[-1][1]], level)]
+        found = split_words(inner, widths, space, height)
+        if (e := _misfit(words, widths, found)) < 0.7 * error:
+            mid = [runs[0][0], *((a[1] + b[0] + 1) // 2 for a, b in zip(found, found[1:])), runs[-1][1]]
+            boxes, error = [(max(a - 2, m), min(z + 2, n)) for (a, z), m, n in zip(found, mid, mid[1:])], e  # with their faint edges
+    return boxes
+
+
 def _rows(img, b, dpi, serif, taken):
     """Rows of a block: extent, bullet and words with position, stroke and slant. None if the text cannot be placed."""
     lines = [sorted(r, key=lambda l: l["bbox"][0]) for r in recon.visual_rows(b["lines"])]
@@ -227,20 +394,22 @@ def _rows(img, b, dpi, serif, taken):
     for i in range(len(words) - 2, -1, -1):  # the bullet, which the classic OCR often skips, goes with its text
         if len(words[i]) == 1 and words[i] in GLYPHS and own[i + 1] > own[i]:
             own[i] = own[i + 1]
-    out = []
+    out, fine = [], min(1, FINE / dpi)
     for n, r in enumerate(lines):
         ws = [w for w, o in zip(words, own) if o == n]
         if not ws:
             continue
         x1, y1 = (min(l["bbox"][k] for l in r) for k in (0, 1))
         x2, y2 = (max(l["bbox"][k] for l in r) for k in (2, 3))
-        em = 0.78 * (y2 - y1)
+        em = 0.78 * (y2 - y1) * fine
         free = max((t[2] for t in taken if t is not b["bbox"] and t[2] <= x1 + 2 and t[1] < y2 and t[3] > y1), default=0)
-        left = max(0, int(max(free, min(x1, b["bbox"][0]) - 2.5 * em)))
-        d, contrast = darkness(img[max(0, int(y1)):int(y2) + 1, left:int(x2) + 7])
+        left = max(0, int(max(free, min(x1, b["bbox"][0]) - 2.5 * em / fine)))
+        d, contrast = darkness(_reduce(img[max(0, int(y1)):int(y2) + 1, left:int(x2 + 1.3 * em / fine) + 7], fine))
+        under = underlines(d, em, ((x1 - left) * fine, (x2 - left) * fine))
+        d = d[:, :round((x2 - left) * fine) + 6]
         runs = _runs(d)
         # What is left of the text counts only if it looks like a bullet.
-        edge, mark = min(x1, b["bbox"][0]) - 2 - left, None
+        edge, mark = (min(x1, b["bbox"][0]) - left) * fine - 2, None
         faint = _runs(d, 0.2) if b["type"] == "text" else []  # hollow bullets are light
         start = next((k for k, v in enumerate(faint) if v[1] > edge), len(faint))
         for k in dict.fromkeys((max(0, start - 1), start)):
@@ -250,21 +419,28 @@ def _rows(img, b, dpi, serif, taken):
         runs = [v for v in runs if v[0] >= mark[1]] if mark else [v for v in runs if v[1] > edge]
         if not runs:
             continue
-        row = {"x1": left + runs[0][0], "x2": left + runs[-1][1], "y1": y1, "y2": y2, "mark": None, "words": []}
+        row = {"x1": left + runs[0][0] / fine, "x2": left + runs[-1][1] / fine, "y1": y1, "y2": y2, "mark": None, "words": []}
         if mark:
-            row["mark"], row["mx"] = mark[0], left + faint[start][0]
+            row["mark"], row["mx"] = mark[0], left + faint[start][0] / fine
             if len(ws) > 1 and ws[0] in GLYPHS:
                 ws = ws[1:]
+        elif b["type"] == "text" and (n := _unread(runs, ws, em, serif)):
+            a, z = left + runs[0][0] / fine, left + runs[n - 1][1] / fine
+            text, score = layout.read_line(imaging.crop(img, [a, y1, z, y2], round(4 / fine)))
+            if ORDERED.fullmatch(text) and score > 0.6:
+                ws = [text, *ws]
+            else:  # not a number: the words do not begin here
+                runs = runs[n:]
         widths = [max(1, recon.text_width(w, 10, serif)) for w in ws]
-        boxes = split_words(runs, widths, recon.text_width(" ", 10, serif), y2 - y1)
+        boxes = _boxes(d, runs, ws, widths, recon.text_width(" ", 10, serif), (y2 - y1) * fine)
         if boxes is None:  # letters all joined: position from the widths only
-            k, x, boxes = (runs[-1][1] - runs[0][0]) / (sum(widths) + 2.5 * (len(widths) - 1)), runs[0][0], []
+            wide, x, boxes = (runs[-1][1] - runs[0][0]) / (sum(widths) + 2.5 * (len(widths) - 1)), runs[0][0], []
             for v in widths:
-                boxes.append((int(x), int(x + v * k) + 1))
-                x += (v + 2.5) * k
+                boxes.append((int(x), int(x + v * wide) + 1))
+                x += (v + 2.5) * wide
         for w, (a, z) in zip(ws, boxes):
             c = d[:, a:z]
-            row["words"].append({"t": w, "x1": left + a, "x2": left + z, "math": bool(re.search(r"\$.*[\\^_={}].*\$|\\\(", w)),
+            row["words"].append({"t": w, "x1": left + a / fine, "x2": left + z / fine, "u": sum(max(0, min(z, e) - max(a, s)) for s, e in under) > 0.6 * (z - a), "math": bool(re.search(r"\$.*[\\^_={}].*\$|\\\(", w)),
                                  "stroke": stroke(c), "slant": slant(c), "ink": float(c.sum()) * contrast, "contrast": contrast})
         out.append(row)
     return out or None
@@ -289,6 +465,27 @@ def _size(rows, dpi, serif):
     return statistics.median(v) * 1.01 if v else None  # ink is a little narrower than the advance width
 
 
+def _sizes(rows, dpi, serif):
+    """Sets the size of each row and returns the one of most of the text: a title and its subtitle can be in the same box."""
+    groups = []
+    for r in rows:
+        long = sum(_letters(w) for w in r["words"] if len(w["t"]) > 2 and not w["math"])
+        size = _size([r], dpi, serif) if long > 7 else None  # too short to tell: as the row above
+        if size and groups and groups[-1]["sizes"] and abs(size / statistics.median(groups[-1]["sizes"]) - 1) > 0.13 or not groups:
+            groups.append({"rows": [], "sizes": [], "long": 0})
+        groups[-1]["rows"].append(r)
+        groups[-1]["long"] += long
+        if size:
+            groups[-1]["sizes"].append(size)
+    for g in groups:
+        g["size"] = _size(g["rows"], dpi, serif)
+    main = max((g for g in groups if g["size"]), key=lambda g: g["long"])["size"]
+    for g in groups:
+        for r in g["rows"]:
+            r["size"] = g["size"] if g["size"] and abs(g["size"] / main - 1) > 0.13 else main
+    return main
+
+
 # ---- Paragraphs ----
 
 def _marker(row, words):
@@ -307,8 +504,9 @@ def _paragraphs(b, rows, col, em, serif, k):
     items = []
     for r in rows:
         mark, words = _marker(r, r["words"]) if b["type"] == "text" else (None, r["words"])
+        look = _style(r["words"][0]) if mark and not r["mark"] else ""
         mx = r["mx"] if r["mark"] else r["x1"]
-        items.append({**r, "marker": mark, "mx": mx, "words": words, "x1": words[0]["x1"]})
+        items.append({**r, "marker": mark, "mx": mx, "words": words, "all": r["words"], "x1": words[0]["x1"], "mark_style": look})
     free = [r for r in items if not r["marker"]]
     align, listed = "left", len(free) < len(items)
     if not listed:
@@ -325,12 +523,17 @@ def _paragraphs(b, rows, col, em, serif, k):
         if not new:
             p, first = out[-1], r["words"][0]
             room = limit - prev["x2"] if align == "left" else cx2 - cx1 - (prev["x2"] - prev["x1"])
-            new = r["y1"] - prev["y1"] > 1.4 * pitch \
+            new = r["y1"] - prev["y1"] > 1.4 * pitch or r["size"] != prev["size"] \
                 or space + first["x2"] - first["x1"] + 0.3 * em <= room \
-                or align == "left" and not p["marker"] and r["x1"] > min(q["x1"] for q in p["rows"]) + 0.8 * em \
-                or p["marker"] and r["x1"] < p["mx"] + 0.3 * em
+                or align == "left" and not p["marker"] and r["x1"] > min(q["x1"] for q in p["rows"]) + 0.8 * em
+            if not new and p["marker"] and r["x1"] < p["mx"] + 0.3 * em:
+                if p["rows"][0]["mark"] or len(p["rows"]) > 1:
+                    new = True
+                else:  # "1) " and a text that goes on under the number: a paragraph like the others
+                    p["marker"], p["rows"][0] = None, {**prev, "words": prev["all"], "x1": prev["mx"]}
         if new:
-            out.append({"rows": [], "marker": r["marker"], "mx": r["mx"], "before": max(0, r["y1"] - prev["y1"] - pitch) if prev else 0})
+            own = max(5.0, round(r["size"] * 2) / 2)
+            out.append({"rows": [], **({"size": own} if own != b["style"]["size"] else {}), "marker": r["marker"], "mark_style": r["mark_style"], "mx": r["mx"], "before": max(0, r["y1"] - prev["y1"] - pitch) if prev else 0})
         out[-1]["rows"].append(r)
     for p in out:
         rs = p.pop("rows")
@@ -366,12 +569,16 @@ def _alignment(rows, col, em):
             return "center"
         if spread(rights) < 0.6 * em and spread(lefts) > em and min(lefts) - cx1 > 2 * em:
             return "right"
-        if spread(lefts) > em or min(lefts) - cx1 < em:
+        if spread(lefts) > em or min(lefts) - cx1 < em or spread(rights) > em:
             return "left"
     a, z, tol = min(lefts) - cx1, cx2 - max(rights), max(6, (cx2 - cx1) * 0.02)
     if a > 2 * tol and abs(a - z) < max(2 * tol, 0.06 * (cx2 - cx1)):
         return "center"
     return "right" if a > 4 * tol and z < tol else "left"
+
+
+def _style(w):
+    return "".join(k for k in "biu" if w[k])
 
 
 def _join(rows):
@@ -385,7 +592,7 @@ def _join(rows):
                 words.append(w)
     runs = []
     for w in words:
-        style = ("b" if w["b"] else "") + ("i" if w["i"] else "")
+        style = _style(w)
         if runs and runs[-1][1] == style:
             runs[-1][0] += " " + w["t"]
             continue
@@ -473,26 +680,6 @@ def plain(paras):
     return "\n".join((p["marker"] + " " if p["marker"] else "") + "".join(t for t, _ in p["runs"]) for p in paras)
 
 
-def _regular(found, key):
-    """What the regular words of this page measure: the scan makes all strokes a little thicker or thinner."""
-    values = [(b["type"], w[key]) for b, _, words in found for w in words if w["r"] and len(w["t"]) > 2]
-    body = [v for kind, v in values if kind == "text"]
-    values = body if len(body) >= 15 else [v for _, v in values]
-    return min(max(statistics.median(values), 0.6), 1.7) if len(values) >= 15 else 1.0
-
-
-def _bold(w, regular):
-    """None if the word is too short or in between. 0 is as heavy as the regular font, 1 as the bold one."""
-    if w["r"] is None or len(re.sub(r"\W", "", w["t"])) < 3:
-        return None
-    width, ink = ((w[k] / regular[k] - 1) / max(w[h] - 1, 0.01) for k, h in (("r", "heavy"), ("r2", "heavy2")))
-    if w["heavy"] < 1.15:  # small letters at a low resolution: regular and bold strokes are almost equally wide
-        return None if 0.4 < ink < 0.55 else ink > 0.5
-    if w["contrast"] < 0.85 * regular["contrast"]:  # grey or coloured text has less ink whatever its weight
-        return width > 0.5
-    return (width + ink) / 2 > 0.5
-
-
 def format_page(img, page, serif, columns):
     """Adds b["paras"] to the blocks with text and corrects size and text. columns: {block id: (left, right)}."""
     dpi, found = page["dpi"], []
@@ -501,26 +688,26 @@ def format_page(img, page, serif, columns):
         if b["type"] in config.DESCRIBED or not b.get("lines") or not b["text"].strip():
             continue
         rows = _rows(img, b, dpi, serif, taken)
-        size = rows and _size(rows, dpi, serif)
-        if size:
-            words = [w for r in rows for w in r["words"]]
-            for w in words:
-                w["size"] = size
-            _look(words, serif, dpi)
-            found.append((b, rows, words))
-    regular = {key: _regular(found, key) for key in ("r", "r2")}
-    regular["contrast"] = statistics.median([w["contrast"] for _, _, words in found for w in words] or [1])
-    for b, rows, words in found:
-        for w in words:
-            w["b"] = _bold(w, regular)
-        _agree(words, "i")
-        _agree(words, "b")
-        size = _size(rows, dpi, serif)
+        if rows and _size(rows, dpi, serif):
+            _sizes(rows, dpi, serif)
+            for r in rows:
+                for w in r["words"]:
+                    w["size"] = r["size"]
+                _look(r["words"], serif, min(dpi, FINE))
+            found.append((b, rows))
+    page_ = _weights([r for _, rows in found for r in rows], serif)
+    for b, rows in found:
+        for r in rows:
+            for w in r["words"]:
+                w["clue"] = _evidence(w, page_, bool(b["style"].get("color")))
+        for key in "bi":
+            _settle(rows, key)
+        size = _sizes(rows, dpi, serif)
         b["style"]["size"] = max(5.0, round(size * 2) / 2)
         b["style"]["lines"] = len(rows)
         b["style"]["bold"] = False  # from here on each run says it
         b["paras"] = _paragraphs(b, rows, columns[b["id"]], size * dpi / 72, serif, 72 / dpi)
-    sizes = [b["style"]["size"] for b, _, _ in found if b["type"] == "text"]
+    sizes = [b["style"]["size"] for b, _ in found if b["type"] == "text"]
     number_lists(page["blocks"], (statistics.median(sizes) if sizes else 11) * dpi / 72)
-    for b, _, _ in found:
+    for b, _ in found:
         b["text"] = plain(b["paras"])

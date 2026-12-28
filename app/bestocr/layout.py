@@ -203,10 +203,16 @@ def text_boxes(img):
     return [] if r.boxes is None else [[float(f(b[:, k])) for f, k in ((np.min, 0), (np.min, 1), (np.max, 0), (np.max, 1))] for b in r.boxes]
 
 
-def reading_score(line):
-    """How sure the reader is of a cropped line: low when the line is upside down."""
+def read_line(line):
+    """Text of a cropped line, and how sure the reader is of it."""
     r = _reader()(line, use_det=False, use_cls=False, use_rec=True)
-    return float(r.scores[0]) if r.scores and r.txts[0].strip() else 0.0
+    return (r.txts[0].strip(), float(r.scores[0])) if r.scores else ("", 0.0)
+
+
+def reading_score(line):
+    """Low when the line is upside down."""
+    text, score = read_line(line)
+    return score if text else 0.0
 
 
 def ocr_lines(img):

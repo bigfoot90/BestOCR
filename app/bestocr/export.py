@@ -83,11 +83,11 @@ def _zoom(page):
     return min(1.0, 1580 * page["dpi"] / 72 / max(page["w"], page["h"]))
 
 
-def _run(p, text, size, bold=False, italic=False, color=None, font=None):
+def _run(p, text, size, bold=False, italic=False, color=None, font=None, underline=False):
     r = p.add_run(_clean(text))
     if font:
         r.font.name = font
-    r.font.size, r.bold, r.italic = Pt(size), bold, italic
+    r.font.size, r.bold, r.italic, r.underline = Pt(size), bold, italic, underline or None
     if color:
         r.font.color.rgb = RGBColor.from_string(color.lstrip("#").upper())
     return r
@@ -214,6 +214,8 @@ class _Lists:
             el(lvl, "lvlJc", val="left")
             r = el(lvl, "rPr")
             el(r, "rFonts", ascii=font, hAnsi=font, cs=font, hint="default")
+            for k in q.get("mark_style", ""):
+                el(r, k, **({"val": "single"} if k == "u" else {}))
             if color:
                 el(r, "color", val=color.lstrip("#").upper())
             el(r, "sz", val=round(size * 2))
@@ -389,8 +391,8 @@ def _block(doc, b, img, k, zoom, gap, span, eqs, serif, lists):
         else:
             _run(p, b["text"], 11)
     elif b["text"]:
-        size = max(4, st.get("size", 10) * zoom)
         for i, q in enumerate(formatting.paragraphs(b)):
+            size = max(4, (q.get("size") or st.get("size", 10)) * zoom)
             p = _fmt(doc.add_paragraph(), gap if i == 0 else q["before"] * k, 0, st["leading"] * zoom if st.get("leading") else None)
             p.alignment = ALIGN[q["align"]]
             pr = p._p.get_or_add_pPr()
@@ -417,7 +419,7 @@ def _block(doc, b, img, k, zoom, gap, span, eqs, serif, lists):
                     if what == "math" and c in eqs:
                         p._p.append(_sized(eqs[c], size))
                     else:
-                        _run(p, c, size, "b" in style, "i" in style, st.get("color"), serif)
+                        _run(p, c, size, "b" in style, "i" in style, st.get("color"), serif, "u" in style)
     if b.get("description"):
         p = _fmt(doc.add_paragraph(), 3, 4)
         _shade(p._p.get_or_add_pPr(), "#f1f3f5")

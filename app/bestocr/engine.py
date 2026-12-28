@@ -2,6 +2,8 @@
 
 A document goes through two kinds of job: the layout (boxes.py), then one run for each OCR model, all with the same boxes.
 """
+import copy
+import hashlib
 import json
 import logging
 import os
@@ -309,15 +311,16 @@ def _tick(job, phase, p):
         raise servers.Cancelled()
 
 
-def _verify(run, hidden, tick):
-    """Compares each rebuilt page with the original. An error here does not invalidate the recognition."""
+def _verify(run, hidden, tick, kept=()):
+    """Compares each rebuilt page with the original. An error here does not invalidate the recognition. kept: numbers of the pages compared before and not changed since."""
     run["hidden"] = list(hidden)
     run["warnings"] = [w for w in run["warnings"] if not w["key"].startswith("verify_")]
     spec = config.SIMILARITIES.get(run["options"].get("similarity")) or config.SIMILARITY
     run["options"]["similarity"], n = spec["id"], len(run["pages"])
-    judge = asked = _judge(run, spec)
+    todo = [(i, p) for i, p in enumerate(run["pages"]) if p["n"] not in kept or p["compare"]["check"] != spec["id"]]
+    judge = asked = _judge(run, spec) if todo else None
     try:
-        for i, p in enumerate(run["pages"]):
+        for i, p in todo:
             at = lambda k, m: tick(msg("phase_verify_jev", page=i + 1, pages=n, model=spec["name"], item=k + 1, items=m), 100 * (i + k / m) / n)
             tick(msg("phase_verify", page=i + 1, pages=n), 100 * i / n)
             try:
@@ -360,28 +363,55 @@ def _process(run):
     run["status"] = "running"
     tick = lambda phase, p: _tick(run, phase, p)
     tick(msg("phase_prepare", model=spec["name"]), 0)
-    _make_room(run)
-    if spec["engine"] == "chat":
-        if note := servers.prepare(spec):
-            run["warnings"].append(note)
     images = [run_dir(run) / f"page-{p['n']}.png" for p in run["pages"]]
-    known, told, run["reads"] = _known(run), _told(run), {}
+    known, told, judged, run["reads"] = _known(run), _told(run), _judged(run), {}
     writer = servers.ready(descriptor(run))  # without it, no loader
     formula = config.FORMULAS[opt["formula"]]["name"] if spec["engine"] == "structure" else ""  # PP-StructureV3 can use more than one
 
+    def show(page):
+        """A finished page can be looked at while the rest goes on."""
+        _own_captions(page)
+        for b in pictures(page):
+            _recall(run, page, b, told, choices=True)
+        page["ready"] = True
+        if writer:
+            _plan(run, page)
+        save(run)
+
+    finished, kept = _finished(run), []
+    for page in run["pages"]:  # those where no box has changed are taken as they are, before the others are read
+        page["key"] = _page_key(page, formula)
+        if old := finished.get(page["key"]):
+            kept += _take_over(run, page, *old)
+            run["reads"].update({b["key"]: known[b["key"]] for b in page["blocks"] if b.get("key") in known})
+            show(page)
+    if not all(p["ready"] for p in run["pages"]):
+        _make_room(run)
+        if spec["engine"] == "chat":
+            if note := servers.prepare(spec):
+                run["warnings"].append(note)
+
     for i, page in enumerate(run["pages"]):
+        if page["ready"]:
+            continue
         img, blocks, t = cv2.imread(str(images[i])), page["blocks"], time.perf_counter()
         recon.attach_lines(blocks, page["lines"])
         for b in blocks:  # a box drawn where the classic OCR had seen nothing
             if not b.get("lines") and b["type"] not in config.DESCRIBED:
                 b["lines"] = _lines_in(img, b["bbox"])
                 page["lines"] += b["lines"]  # the search for additions needs them too
-        keys = {b["id"]: _key(page, b, blocks) + (f":{formula}" if formula and b["type"] == "formula" else "") for b in blocks}
+        for b in blocks:
+            b["key"] = _key(page, b, blocks, formula)
         todo = []
+
+        def remember(read):
+            """At once: if the user goes back to correct a box, what has been read of this page is not lost."""
+            run["reads"].update({b["key"]: {k: b[k] for k in READ if k in b} for b in read if b["status"] == "ok" and not b.get("notes")})
+
         for b in blocks:
             if b["type"] not in config.VISUAL and imaging.blank(img, b["bbox"]):
                 b.update(status="failed", notes=[msg("blank_box")])  # a model can write something even about a blank paper
-            elif old := known.get(keys[b["id"]]):
+            elif old := known.get(b["key"]):
                 b.update(old, reused=True)
             else:
                 todo.append(b)
@@ -389,27 +419,24 @@ def _process(run):
             tick(msg("phase_structure", page=i + 1, pages=n), 100 * i / n)
             _structure(spec["url"], images[i], todo, opt["language"], formula, blocks)
         else:
+            remember(blocks)
             for j, b in enumerate(todo):
                 tick(msg("phase_block", page=i + 1, pages=n, item=j + 1, items=len(todo)), 100 * (i + j / len(todo)) / n)
                 _recognize(spec, img, b, stop, blocks)
+                remember([b])
+        remember(blocks)
         for b in blocks:
-            if b["status"] == "ok" and not b.get("notes"):
-                run["reads"][keys[b["id"]]] = {k: b[k] for k in READ if k in b}
+            for ref, answer in judged.get((b["key"], _words(b)), {}).items():
+                page.setdefault("opinions", {}).setdefault(ref, {})[b["id"]] = answer
         T["ocr"] += time.perf_counter() - t
         _finish_page(img, page)
-        _own_captions(page)
-        for b in pictures(page):
-            _recall(run, page, b, told, choices=True)
-        page["ready"] = True  # can be looked at while the rest goes on
-        if writer:
-            _plan(run, page)
-        save(run)
+        show(page)
 
     run["composed"], run["metrics"] = True, metrics(run, T, time.perf_counter() - t_start)
     save(run)  # from here on it can be downloaded
     t = time.perf_counter()
     try:
-        _verify(run, [], tick)
+        _verify(run, [], tick, kept)
         T["verification"] = time.perf_counter() - t
         run["metrics"] = metrics(run, T, time.perf_counter() - t_start)
         save(run)
@@ -523,6 +550,48 @@ def _known(run):
     return {k: v for r in _others(run) if r["model"] == run["model"] for k, v in r.get("reads", {}).items() if ":chart:" not in k}
 
 
+def _page_key(page, formula):
+    """Tells whether a page has the same boxes, in the same order, and would be read by the same models."""
+    kinds = [[b["type"], *(round(v) for v in b["bbox"])] for b in page["blocks"]]
+    data = [page["n"], page["image"], kinds, formula if any(k[0] == "formula" for k in kinds) else ""]
+    return hashlib.md5(json.dumps(data).encode()).hexdigest()[:12]
+
+
+def _finished(run):
+    """Pages already rebuilt from the reading of the same model, the latest first to be found: {key: (run, page)}. Not those with something to ask again."""
+    good = lambda b: b["type"] in config.VISUAL or b["status"] == "ok" and not b.get("notes") or [n["key"] for n in b.get("notes") or []] == ["blank_box"]
+    return {p["key"]: (r, p) for r in _others(run) if r["model"] == run["model"] for p in r["pages"] if p.get("ready") and "key" in p and all(map(good, p["blocks"]))}
+
+
+def _take_over(run, page, source, old):
+    """Gives a page what another result has for it, except descriptions and captions, which have rules of their own. Returns its number in a list if its comparison holds too."""
+    for b, was in zip(page["blocks"], old["blocks"]):
+        b.update({k: copy.deepcopy(v) for k, v in was.items() if not k.startswith(("desc", "caption"))}, reused=True)
+    page.update({k: copy.deepcopy(old[k]) for k in ("lines", "opinions") if k in old})
+    if not old.get("compare") or source.get("hidden"):
+        return []
+    page["compare"] = copy.deepcopy(old["compare"])
+    for f in run_dir(source).glob(f"compare-{page['n']}-*.jpg"):
+        shutil.copyfile(f, run_dir(run) / f.name)  # not a link: a new comparison writes over it
+    return [page["n"]]
+
+
+def _words(b):
+    return json.dumps([b["text"], b.get("table")])
+
+
+def _judged(run):
+    """What the decision models said of the boxes already read: {(key of the box, its words): {model: answer}}."""
+    out = {}
+    for r in _others(run):
+        for p in r["pages"] if r["model"] == run["model"] else ():
+            for b in p["blocks"]:
+                for ref, answers in p.get("opinions", {}).items():
+                    if "key" in b and b["id"] in answers:
+                        out.setdefault((b["key"], _words(b)), {})[ref] = answers[b["id"]]
+    return out
+
+
 def descriptor(run):
     """The model that describes the pictures of a run. If it is no longer in the list, the first one takes its place."""
     return config.DESCRIPTORS.get(run["options"].get("descriptor")) or config.DESCRIPTOR
@@ -539,17 +608,21 @@ def _make_room(run, spec=None):
     servers.make_room(keep, [s for group in config.lists().values() for s in group.values()])
 
 
+def _picture_key(page, b):
+    return page.get("image"), b["type"], tuple(round(v) for v in b["bbox"])
+
+
 def _figure_key(page, b):
     """A picture together with the texts around it, because one of them may be its caption."""
     box = lambda x: tuple(round(v) for v in x["bbox"])
     near = [box(x) for x in page["blocks"] if x["type"] in captions.TEXT and captions.distance(x["bbox"], b["bbox"]) < captions.FAR * page["h"]]
-    return page.get("image"), b["type"], box(b), tuple(sorted(near)) if b["type"] in ("image", "chart") else ()
+    return *_picture_key(page, b), tuple(sorted(near)) if b["type"] in ("image", "chart") else ()
 
 
-def _key(page, b, blocks):
+def _key(page, b, blocks, formula=""):
     area = b["bbox"] if b["type"] in config.DESCRIBED else recon.text_area(b, blocks)
     kind = b["type"] if b["type"] in config.DESCRIBED else "text"
-    return ":".join([page["image"], kind, *(str(round(v)) for v in area)])
+    return ":".join([page["image"], kind, *(str(round(v)) for v in area), *([formula] if formula and kind == "formula" else [])])
 
 
 def _lines_in(img, box):
@@ -902,24 +975,24 @@ def _told(run):
         for p, b in _all_pictures(r):
             if not p.get("ready", True):
                 continue
-            old = out.setdefault(_figure_key(p, b), {"made": {}, "captions": {}})
+            old = out.setdefault(_picture_key(p, b), {"made": {}})
             old["made"].update(b.get("desc_made", {}))
             old.update(hand=b.get("desc_hand"), off=b.get("desc_off") and r["options"].get("descriptions"))  # the latest result wins
             for ref, (caption, conf) in b.get("caption_made", {}).items():
-                old["captions"][ref] = next((c["bbox"] for c in p["blocks"] if c["id"] == caption), None), conf
+                out.setdefault(_figure_key(p, b), {})[ref] = next((c["bbox"] for c in p["blocks"] if c["id"] == caption), None), conf
     return out
 
 
 def _recall(run, page, b, told, choices=False):
     """Gives a picture what is already known about it. choices: also those of the user."""
-    if not (old := told.get(_figure_key(page, b))):
+    if not (old := told.get(_picture_key(page, b))):
         return
     if old["made"]:
         b["desc_made"] = {**old["made"], **b.get("desc_made", {})}
     for k in ("hand", "off") if choices else ():
         if old[k]:
             b[f"desc_{k}"] = old[k]
-    for ref, (place, conf) in old["captions"].items():
+    for ref, (place, conf) in told.get(_figure_key(page, b), {}).items():
         caption = next((c["id"] for c in page["blocks"] if c["bbox"] == place), None)
         if caption or not place:
             b.setdefault("caption_made", {}).setdefault(ref, [caption, conf])

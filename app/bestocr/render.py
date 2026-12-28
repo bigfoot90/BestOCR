@@ -58,8 +58,9 @@ def _md_runs(runs):
     out = ""
     for t, style in runs:
         core = t.strip()
-        mark = {"": "", "b": "**", "i": "*", "bi": "***"}[style] if core else ""
-        out += t.replace(core, f"{mark}{core}{mark}", 1) if mark else t
+        mark = ("**" if "b" in style else "") + ("*" if "i" in style else "")
+        under = ("<u>", "</u>") if "u" in style else ("", "")  # Markdown has no underline of its own
+        out += t.replace(core, f"{mark}{under[0]}{core}{under[1]}{mark}", 1) if core and style else t
     return out
 
 
@@ -93,9 +94,13 @@ def _inline(runs):
     return "".join(out)
 
 
-def _paragraph_html(q, left, cq):
+def _own_size(q, size):
+    return f'font-size:{q["size"] / size:.2f}em;' if q.get("size") else ""
+
+
+def _paragraph_html(q, left, cq, size):
     """A paragraph with its indents; the marker of a list item hangs on the left of the text."""
-    css = f'text-align:{q["align"]};'
+    css = _own_size(q, size) + f'text-align:{q["align"]};'
     if q["x"] is not None and q["align"] in ("left", "justify") and q["x"] - left > 1:
         css += f'margin-left:{cq(q["x"] - left)};'
     if q["before"]:
@@ -106,7 +111,7 @@ def _paragraph_html(q, left, cq):
     if q["marker"]:
         hang = cq(max(1, q["x"] - q["mx"]))
         css += f"text-indent:-{hang};"
-        mark = f'<span class="marker" style="min-width:{hang}">{esc(q["marker"])}</span>'
+        mark = f'<span class="marker" style="min-width:{hang}">{_inline([[q["marker"], q.get("mark_style", "")]])}</span>'
     elif q["first"]:
         css += f'text-indent:{cq(q["first"])};'
     return f'<p style="{css}">{mark}{_inline(q["runs"])}</p>'
@@ -170,11 +175,13 @@ def _block_html(b, gap, W, wpt, cq, crop_url, col, added):
             css += f'text-align:{paras[0]["align"]};'
             if (at := paras[0]["x"]) is not None and paras[0]["align"] == "left" and at - col[0] > 1:
                 css += f"margin-left:{cq(at - col[0])};"
-            body = f'<{tag} style="{css}">{"<br>".join(_inline(q["runs"]) for q in paras)}</{tag}>'
+            lines = [_inline(q["runs"]) for q in paras]
+            lines = [f'<span style="{own}">{t}</span>' if (own := _own_size(q, st["size"])) else t for q, t in zip(paras, lines)]
+            body = f'<{tag} style="{css}">{"<br>".join(lines)}</{tag}>'
         else:
             if not b.get("paras") and st.get("indent"):
                 css += f'margin-left:{100 * st["indent"] / wpt:.2f}cqw;'
-            body = f'<div style="{css}">{"".join(_paragraph_html(q, col[0], cq) for q in paras)}</div>'
+            body = f'<div style="{css}">{"".join(_paragraph_html(q, col[0], cq, st.get("size", 10)) for q in paras)}</div>'
     if b.get("description"):
         body += f'<p class="description">{esc(b["description"])}</p>'
     elif b.get("desc_pending"):

@@ -215,7 +215,7 @@ def preview(i: str, n: int):
 
 
 class LayoutOptions(BaseModel):
-    dpi: int = Field(config.DPI, ge=72, le=400)
+    dpi: int = Field(config.DPI, ge=72, le=600)
     language: Literal[tuple(config.LANGUAGES)] = "it"
     layout: str = ""  # the first of the list
     sheet: str = config.SHEET

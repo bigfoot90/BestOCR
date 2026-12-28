@@ -9,7 +9,7 @@ import {metricRows, seconds} from "./metrics.js";
 import {fillPage, math, settle} from "./pages.js";
 import {drawVerification} from "./verification.js";
 
-const DPI = [100, 150, 200, 300, 400];
+const DPI = [100, 150, 200, 300, 400, 600];
 const ZOOMS = [50, 75, 100, 125, 150, 200, 300];
 const LAYOUT_SETTINGS = ["sheet", "sheet-width", "sheet-height", "layout", "language", "dpi"], DESCRIPTION_SETTINGS = ["descriptions", "descriptor", "decider"], READING_SETTINGS = ["model", "formula", ...DESCRIPTION_SETTINGS, "similarity"];
 const DOCKED = matchMedia("(min-width:900px)"), WIDE = matchMedia("(min-width:1200px)");

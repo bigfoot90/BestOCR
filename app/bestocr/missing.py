@@ -57,10 +57,13 @@ def outside(ink, blocks, dpi):
 
 
 def _letter(ink, box):
-    """Usual height of a letter in the box, None if there are too few."""
+    """Usual height of a letter in the box, None if there are too few or if blur joins them: a word is as high as its highest letter."""
     x1, y1, x2, y2 = (max(0, int(v)) for v in box)
     stats = cv2.connectedComponentsWithStats(ink[y1:y2, x1:x2].astype(np.uint8))[2][1:]
-    high = stats[:, cv2.CC_STAT_HEIGHT][stats[:, cv2.CC_STAT_AREA] > 8]
+    stats = stats[stats[:, cv2.CC_STAT_AREA] > 8]
+    high = stats[:, cv2.CC_STAT_HEIGHT]
+    if np.mean(stats[:, cv2.CC_STAT_WIDTH] > 1.5 * high) > 0.2:
+        return None
     return float(np.mean(np.percentile(high, (40, 50, 60)))) if len(high) >= 60 else None
 
 

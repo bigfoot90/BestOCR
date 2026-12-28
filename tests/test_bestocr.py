@@ -692,6 +692,85 @@ def test_boxes_are_corrected_and_only_the_changed_ones_are_read_again(scanned):
     assert client.post(f"/api/documents/{doc}/runs", json={"model": "glm-ocr"}).json()["detail"]["key"] == "no_boxes"
 
 
+@pytest.fixture
+def three_pages(scanned, monkeypatch, tmp_path):
+    """The same page three times, with a different number on each. Yields (client, id, layout url, prompts, what is compared and judged)."""
+    from PIL import Image
+    client, doc, _, asked = scanned
+    src, scans, work = cv2.imread(str(engine.doc_dir(doc) / "original")), [], []
+    for n in range(3):
+        img = cv2.copyMakeBorder(src, 0, 69, 0, 27, cv2.BORDER_CONSTANT, value=(255,) * 3)  # A4 at 100 DPI: the boxes stay where they are
+        cv2.putText(img, str(n + 1), (300, 840), 0, 1, (0, 0, 0), 2)
+        scans.append(Image.fromarray(img))
+    scans[0].save(tmp_path / "x.pdf", resolution=100, save_all=True, append_images=scans[1:])
+    d = client.post("/api/documents", files={"file": ("x.pdf", (tmp_path / "x.pdf").read_bytes())}).json()["id"]
+    url = f"/api/documents/{d}/layout"
+    client.post(url, json={"dpi": 100})
+    assert len(_finished(lambda: client.get(url).json())["pages"]) == 3
+    real = compare.compare_page
+    monkeypatch.setattr(compare, "compare_page", lambda page, *a, **k: work.append(("page", page["n"])) or real(page, *a, **k))
+    monkeypatch.setattr(engine.similarity, "judge", lambda spec, orig, made, blocks, boxes, tick=None: work.extend(("box", b["id"]) for b in blocks) or {b["id"]: 0.9 for b in blocks})
+    yield client, d, url, asked, work
+    client.delete(f"/api/documents/{d}")
+
+
+@pytest.mark.parametrize("model", ["glm-ocr", "pp-structurev3"])
+def test_pages_left_alone_are_not_worked_on_again(three_pages, monkeypatch, model):
+    client, doc, url, asked, work = three_pages
+    sent = []
+    monkeypatch.setattr(engine, "_structure", lambda url, path, todo, *a: sent.extend(b["id"] for b in todo) or [b.update(status="ok", text="testo") for b in todo if b["type"] != "image"])
+    styled, real = [], engine._finish_page
+    monkeypatch.setattr(engine, "_finish_page", lambda img, page: styled.append(page["n"]) or real(img, page))
+    options = dict(model=model, similarity="jev-vision", descriptions=False)
+    first = _read(client, doc, **options)
+    assert sorted(set(work)) == sorted([("page", n) for n in (1, 2, 3)] + [("box", f"p{n}b3") for n in (1, 2, 3)]) and styled == [1, 2, 3]
+    blocks = [{k: b[k] for k in ("id", "type", "bbox")} for b in client.get(url).json()["pages"][1]["blocks"]]
+    client.put(f"{url}/pages/2", json={"blocks": [*blocks, {"id": "new", "type": "heading", "bbox": [100, 400, 700, 440]}]})
+    for seen in (asked, work, sent, styled):
+        seen.clear()
+    second = _read(client, doc, **options)
+    changed = next(b["id"] for b in second["pages"][1]["blocks"] if b["type"] == "heading")
+    assert styled == [2] and work == [("page", 2), ("box", changed)]  # its words only: the others have already been judged
+    assert len(asked) == 1 if model == "glm-ocr" else [i for i in sent if i == changed] == [changed]
+    assert second["metrics"]["fidelity"] is not None and [p["compare"]["judged"] for p in second["pages"]][::2] == [p["compare"]["judged"] for p in first["pages"]][::2]
+    assert [[b["text"] for b in p["blocks"]] for p in second["pages"]] == [["", "", "testo"], ["", "testo", "", "testo"], ["", "", "testo"]]
+    assert all(client.get(f"/api/runs/{second['id']}/compare/{n}/overlay.jpg").status_code == 200 for n in (1, 2, 3))
+    client.post(f"/api/runs/{second['id']}/verify", json={"hidden": ["text"]})  # what was compared with something hidden does not hold for a new result
+    _finished(lambda: client.get(f"/api/runs/{second['id']}").json())
+    work.clear()
+    client.put(f"{url}/pages/2", json={"blocks": blocks[:2]})
+    _read(client, doc, **options)
+    assert [w for w in work if w[0] == "page"] == [("page", n) for n in (1, 2, 3)]
+
+
+def test_a_reading_stopped_halfway_loses_nothing(three_pages, monkeypatch):
+    """Going back to correct a box while the document is still being read: what was read of the page in progress is kept too."""
+    client, doc, url, asked, _ = three_pages
+    client.put(f"{url}/pages/1", json={"blocks": [{"id": "a", "type": "text", "bbox": [100, 800, 700, 860]}, {"id": "b", "type": "heading", "bbox": [100, 400, 700, 440]}]})
+    chat = llm.chat
+
+    def stopped(*a, **k):
+        if len(asked) == 1:
+            raise servers.Cancelled()
+        return chat(*a, **k)
+
+    monkeypatch.setattr(llm, "chat", stopped)
+    assert _read(client, doc, model="glm-ocr", descriptions=False)["status"] == "cancelled" and len(asked) == 1
+    monkeypatch.setattr(llm, "chat", chat)
+    asked.clear()
+    assert _read(client, doc, model="glm-ocr", descriptions=False)["status"] == "done" and len(asked) == 3  # four texts, one of them already read
+
+
+def test_a_picture_keeps_its_description_when_a_text_beside_it_changes(scanned):
+    client, doc, url, asked = scanned
+    _read(client, doc)
+    page = client.get(url).json()["pages"][0]
+    client.put(f"{url}/pages/1", json={"blocks": [{**{k: b[k] for k in ("id", "type")}, "bbox": [b["bbox"][0] - 10 * (b["type"] == "text"), *b["bbox"][1:]]} for b in page["blocks"]]})
+    asked.clear()
+    run = _read(client, doc)
+    assert [b["description"] for b in run["pages"][0]["blocks"]] == ["Una sede.", "Una sede.", ""] and len(asked) == 1
+
+
 def test_a_box_on_blank_paper_is_not_sent_to_the_model(scanned):
     client, doc, url, asked = scanned
     client.put(f"{url}/pages/1", json={"blocks": [{"id": "new", "type": "text", "bbox": [100, 900, 700, 960]}]})
@@ -1315,6 +1394,36 @@ def test_scan_in_pdf_is_not_enlarged(tmp_path):
     assert abs(dpi - 150) <= 1 and abs(img.shape[1] - 1240) <= 2
 
 
+def test_scan_at_600_dpi(tmp_path, client):
+    scan = _pdf(tmp_path, 600)
+    assert abs(imaging.resolution(scan)["dpi"] - 600) <= 1 and "400, 600]" in client.get("/js/app.js").text
+    img, dpi, *_ = imaging.load_page(scan, 0, 600)
+    assert abs(dpi - 600) <= 1 and abs(img.shape[1] - 4962) <= 2
+    d = client.post("/api/documents", files={"file": ("x.pdf", scan.read_bytes())}).json()
+    assert client.post(f"/api/documents/{d['id']}/layout", json={"dpi": 600}).status_code == 200
+    assert client.post(f"/api/documents/{d['id']}/layout", json={"dpi": 601}).status_code == 422
+
+
+@pytest.mark.parametrize("mode, name", [("1", "x.png"), ("L", "x.png"), ("P", "x.png"), ("RGBA", "x.png"), ("L", "x.jpg"), ("RGB", "x.jpg")])
+def test_image_at_a_very_high_resolution(tmp_path, monkeypatch, mode, name):
+    """A page at 2400 DPI has 557 million pixels: it is opened, and made smaller before anything else."""
+    from PIL import Image
+    assert 2 * Image.MAX_IMAGE_PIXELS > 21000 * 29000  # Pillow refuses an image with twice as many
+    img = Image.open(SAMPLE / "report.png").convert("RGB").resize((4960, 7016)).convert(mode)  # as if the sheet were smaller
+    img.save(tmp_path / name, dpi=(2400, 2400))
+    seen, convert = [], Image.Image.convert
+    monkeypatch.setattr(Image.Image, "convert", lambda im, *a, **k: seen.append(im.size) or convert(im, *a, **k))
+    out, dpi, *_ = imaging.load_page(tmp_path / name, 0, 300)
+    assert abs(dpi - 300) < 1 and abs(out.shape[1] - 620) <= 1 and abs(out.shape[0] - 877) <= 1 and out.shape[2] == 3
+    assert mode in ("1", "P", "RGBA") or max(max(s) for s in seen) < 1000  # colours are only made once the image is small
+    small = cv2.resize(cv2.imread(str(SAMPLE / "report.png")), (out.shape[1], out.shape[0]), interpolation=cv2.INTER_AREA)
+    assert np.abs(small.astype(int) - out).mean() < 6
+    exif = Image.Exif()
+    exif[0x0112] = 6  # turned by the camera
+    img.save(tmp_path / ("turned-" + name), dpi=(2400, 2400), exif=exif)
+    assert imaging.load_page(tmp_path / ("turned-" + name), 0, 300)[0].shape[:2] == (out.shape[1], out.shape[0])
+
+
 def test_document_language(tmp_path, client):
     page = {"n": 1, "w": 1000, "h": 1400, "dpi": 120, "columns": [], "blocks": []}
     cv2.imwrite(str(tmp_path / "page-1.png"), np.full((1400, 1000, 3), 255, np.uint8))
@@ -1744,36 +1853,56 @@ def test_every_message_has_a_text():
 
 # ---- Formatting: bold, italic, alignment and lists ----
 
-def _sheet(rows, serif, size=11, dpi=150):
-    """Page set in type, and its lines as the classic OCR gives them. Row: (x or "c"/"r", [(text, style)], mark, new block)."""
+def _sheet(rows, serif, size=11, dpi=150, worn=False):
+    """Page set in type, and its lines as the classic OCR gives them. Row: (x or "c"/"r", [(text, style)], mark, new block, size).
+
+    worn: as scanned from a photocopy, with thick and blurred strokes and only four shades of grey."""
     from PIL import Image, ImageDraw
-    px, W, margin, y = round(size * dpi / 72), round(8.27 * dpi), round(dpi * 2 / 3), 100
-    im, blocks = Image.new("L", (W, 1754), 255), []
+    finer = 3 if worn and dpi < 300 else 1  # the shades are those of the scan, before the page is reduced
+    dpi *= finer
+    W, margin, y = round(8.27 * dpi), round(dpi * 2 / 3), 100
+    im, blocks = Image.new("L", (W, round(11.69 * dpi)), 255), []
     draw = ImageDraw.Draw(im)
-    font = lambda s: recon.font(serif, "b" in s, px, "i" in s)
-    for x, parts, mark, new in rows:
+    for x, parts, mark, new, *own in rows:
+        px = round((own or [size])[0] * dpi / 72)
+        font = lambda s: recon.font(serif, "b" in s, px, "i" in s)
         width = sum(font(s).getlength(t) for t, s in parts)
         x = {"c": (W - width) / 2, "r": W - margin - width}.get(x) or x * dpi / 150
         start = x
         if mark == "square":
             draw.rectangle((x - 22, y + 10, x - 16, y + 16), 0)
+        elif mark.endswith(")"):  # a number set apart, that nothing has read
+            draw.text((x - px * 1.8, y), mark, 0, font(""))
         elif mark:
             draw.ellipse((x - 22, y + 9, x - 15, y + 16), 0 if mark == "disc" else 255, 0)
         for t, s in parts:
             draw.text((x, y), t, 0, font(s))
+            if "u" in s:
+                base = y + font(s).getmetrics()[0] + round(0.1 * px)
+                draw.rectangle((x, base, x + font(s).getlength(t), base + max(1, round(0.05 * px)) - 1), 0)
             x += font(s).getlength(t)
         line = {"text": "".join(t for t, _ in parts), "bbox": [start - 2, y - 1, x + 2, y + px + 5], "score": 0.99}
         if new:
             blocks.append(B(f"p1b{len(blocks) + 1}", "text", line["bbox"][:], line["text"], lines=[line]))
+            if mark.endswith(")"):  # the box has it
+                blocks[-1]["bbox"][0] = start - px * 1.8 - 2
         else:
             b = blocks[-1]
             b["lines"].append(line)
             b["text"] += " " + line["text"]
             b["bbox"] = [min(b["bbox"][0], line["bbox"][0]), b["bbox"][1], max(b["bbox"][2], line["bbox"][2]), line["bbox"][3]]
         y += round(px * 1.4) + (14 if new else 0)
-    img = np.asarray(im)
-    img = np.clip(cv2.GaussianBlur(img, (3, 3), 0.7) * 0.95 + np.random.default_rng(1).normal(4, 3, img.shape), 0, 255).astype("uint8")
-    page = {"n": 1, "w": W, "h": 1754, "dpi": dpi, "blocks": blocks}
+    img, rng = np.asarray(im), np.random.default_rng(1)
+    if worn:
+        img = 255 * (cv2.GaussianBlur(img, (0, 0), 0.12 * dpi / 25.4).astype("float32") / 255) ** 1.8
+        img = (np.round(np.clip(img * 0.86 + rng.normal(22, 9, img.shape), 0, 255) / 85) * 85).astype("uint8")
+        W, dpi, margin = W // finer, dpi // finer, margin // finer
+        img = cv2.resize(img, (W, im.height // finer), interpolation=cv2.INTER_AREA)
+        for box in [b for b in blocks] + [l for b in blocks for l in b["lines"]]:
+            box["bbox"] = [v / finer for v in box["bbox"]]
+    else:
+        img = np.clip(cv2.GaussianBlur(img, (3, 3), 0.7) * 0.95 + rng.normal(4, 3, img.shape), 0, 255).astype("uint8")
+    page = {"n": 1, "w": W, "h": len(img), "dpi": dpi, "blocks": blocks}
     img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     formatting.format_page(img, page, serif, {b["id"]: (margin, W - margin) for b in blocks})
     return img, page
@@ -1840,6 +1969,138 @@ def test_regular_words_stay_regular_at_low_resolution(serif):
     _, page = _sheet(TEXT, serif, dpi=100)
     runs = [r for b in page["blocks"] for q in b["paras"] for r in q["runs"]]
     assert [t.strip() for t, s in runs if "b" in s] == ["esclusi dal prestito", "richiesta scritta", "rispetto"]
+
+
+def _styles(page):
+    """{style: words that have it}"""
+    out = {}
+    for b in page["blocks"]:
+        for q in b["paras"]:
+            for t, s in q["runs"]:
+                out.setdefault(s, []).extend(t.split())
+    return out
+
+
+NOTICE = [
+    ("c", [("Ufficio del Registro", "b")], "", True, 20),
+    ("c", [("presso la Prefettura di Roccaverde", "b")], "", False, 13),
+    ("c", [("AVVISO AL RICHIEDENTE DELLA CHIUSURA DELLE VERIFICHE", "b")], "", True),
+    ("c", [("INFORMAZIONE DI RITO E SUL DIRITTO DI REPLICA", "b")], "", False),
+    (100, [("Il Responsabile del Servizio,", "b")], "", True),
+    (100, [("Visti gli atti della pratica in epigrafe, nei confronti di:", "")], "", True),
+    (100, [("-BRUNELLI Tazio Ovidio, nato a Montefosco il 14.02.1971, domicilio eletto presso", "b")], "", True),
+    (100, [("lo studio del consulente d'ufficio Irma Valloni del Foro di Roccaverde,", "b")], "", False),
+    (100, [("assistito da:", "")], "", False),
+    (100, [("1) della violazione di cui agli artt. 118, 324 perché, in accordo tra loro e previa", "b")], "", True),
+    (100, [("intesa, in modo coordinato e con ripartizione dei compiti, si impossessavano,", "b")], "", False),
+    (100, [("al fine di trarne vantaggio, di beni che si trovavano nella predetta struttura.", "b")], "", False),
+    ("c", [("AVVISA", "b")], "", True),
+]
+PLAIN = [
+    (100, [("che è obbligato a retribuire il consulente che le viene nominato, ad eccezione dei", "")], "", True),
+    (100, [("casi in cui le condizioni lo consentono, salvo i casi previsti dall'art. 407 c. 2 lett. a,", "")], "", False),
+    (100, [("e che in caso di insolvenza si procederà per il recupero delle spese; la nomina è", "")], "", False),
+    (100, [("fatta con dichiarazione resa di persona o per mezzo di posta, e ha effetto da quel", "")], "", False),
+    (100, [("giorno. ", ""), ("Che il presente avviso vale anche quale informazione di rito", "bu"), (" ai sensi", "")], "", False),
+    (100, [("degli artt. 552 e 601, ed è previa registrazione al ", ""), ("sistema di prenotazione", "u"), (" della", "")], "", False),
+    (100, [("sede; il termine è ", ""), ("perentorio", "b"), (" e decorre ", ""), ("ipso iure", "i"), (" da oggi.", "")], "", False),
+    ("c", [("INVITA", "b")], "", True),
+]
+
+
+@pytest.mark.parametrize("dpi", [150, 400])
+@pytest.mark.parametrize("worn", [False, True])
+def test_a_page_mostly_in_bold(worn, dpi):
+    """The usual weight of the page is the bold one: it must not be taken for the regular one."""
+    _, page = _sheet(NOTICE, True, dpi=dpi, worn=worn)
+    assert _styles(page) == {"": "Visti gli atti della pratica in epigrafe, nei confronti di: assistito da:".split(),
+                             "b": [w for r in NOTICE for t, s in r[1] if s for w in t.split() if w != "1)"]}
+
+
+@pytest.mark.parametrize("dpi", [150, 400])
+@pytest.mark.parametrize("worn", [False, True])
+def test_short_words_do_not_change_style_on_their_own(worn, dpi):
+    _, page = _sheet(PLAIN, True, dpi=dpi, worn=worn)
+    want = {}
+    for r in PLAIN:
+        for t, s in r[1]:
+            want.setdefault(s, []).extend(t.split())
+    assert _styles(page) == want
+
+
+@pytest.mark.parametrize("dpi", [150, 400])
+def test_rows_of_different_size_in_one_box(dpi, tmp_path):
+    from docx import Document
+    img, page = _sheet(NOTICE, True, dpi=dpi)
+    title = page["blocks"][0]
+    assert [q.get("size") or title["style"]["size"] for q in title["paras"]] == [pytest.approx(20, abs=0.5), pytest.approx(13, abs=0.5)]
+    assert all(abs(b["style"]["size"] - 11) <= 0.5 and not any(q.get("size") for q in b["paras"]) for b in page["blocks"][1:])
+    cv2.imwrite(str(tmp_path / "page-1.png"), img)
+    assert re.search(r"font-size:1\.5\d?em[^>]*>(<b>)?Ufficio", render.page_html(page, ""))
+    sizes = {p.text: p.runs[0].font.size.pt for p in Document(io.BytesIO(export.docx({"pages": [page]}, tmp_path))).paragraphs if p.runs}
+    assert sizes["Ufficio del Registro"] == pytest.approx(20, abs=0.5) and sizes["presso la Prefettura di Roccaverde"] == pytest.approx(13, abs=0.5)
+
+
+def test_underlined_words(tmp_path):
+    from docx import Document
+    img, page = _sheet(PLAIN, True)
+    cv2.imwrite(str(tmp_path / "page-1.png"), img)
+    assert "<u>sistema di prenotazione</u>" in render.page_html(page, "") and "<u>sistema di prenotazione</u>" in render.markdown({"pages": [page]})
+    d = Document(io.BytesIO(export.docx({"pages": [page]}, tmp_path)))
+    under = [r for p in d.paragraphs for r in p.runs if r.underline]
+    assert " ".join(r.text.strip() for r in under) == "Che il presente avviso vale anche quale informazione di rito sistema di prenotazione"
+    assert [bool(r.bold) for r in under] == [True, False]
+
+
+def test_the_edge_of_a_frame_is_not_an_underline():
+    from PIL import Image
+    img, page = _sheet([(200, [("Totale da pagare entro il mese", "")], "", True)], True)
+    y = int(page["blocks"][0]["bbox"][3]) - 4
+    img = img.copy()
+    img[y:y + 2, 120:900] = 0
+    formatting.format_page(img, page, True, {"p1b1": (100, 1140)})
+    assert _styles(page) == {"": "Totale da pagare entro il mese".split()}
+
+
+def test_the_foot_of_a_number_is_not_a_bullet():
+    """The rows are close and the number stands apart: its parenthesis goes down into the next row."""
+    img, page = _sheet([(150, [("che ha facoltà di farsi assistere da un consulente di fiducia e di presentare memorie, e di", "")], "", True), (150, [("chiedere nuove verifiche entro il termine;", "")], "", False)], True)
+    b, second = page["blocks"][0], page["blocks"][0]["lines"][1]["bbox"]
+    img = img.copy()
+    top = int(second[1])
+    img[top - 6:top + 3, 104:108] = 0
+    b["text"] = b["lines"][0]["text"] + " " + b["lines"][1]["text"]
+    formatting.format_page(img, page, True, {"p1b1": (100, b["bbox"][2] + 5)})
+    assert [q["marker"] for q in b["paras"]] == [None]
+
+
+@pytest.mark.parametrize("dpi", [150, 400])
+def test_the_number_of_an_item_that_was_not_read(dpi):
+    """The model can leave out the number of an item: its ink is read again on its own, and goes back to its place."""
+    text = ["che è obbligato a retribuire il consulente nominato dalla sede;", "che ha diritto di chiedere copia del registro delle notizie;",
+            "che ha facoltà di farsi assistere da un esperto di fiducia;"]
+    _, page = _sheet([(150, [(t, "")], f"{i})", True) for i, t in enumerate(text, 4)] + [(150, [("che non ha un numero, ma solo un rientro;", "")], "", True)], True, dpi=dpi)
+    paras = [q for b in page["blocks"] for q in b["paras"]]
+    assert [q["marker"] for q in paras] == ["4)", "5)", "6)", None]
+    assert [q["runs"] for q in paras[:3]] == [[[t, ""]] for t in text] and page["blocks"][0]["text"] == "4) " + text[0]
+
+
+def test_letters_joined_by_blur_do_not_look_larger():
+    """In a blurred scan whole words are one piece of ink, as high as their highest letter: the font is not larger for this."""
+    text = "della violazione di cui agli articoli perché in accordo tra loro e previa intesa si"
+    rows = [(100, [(text, "b")], "", i == 0) for i in range(7)]
+    clean, page = _sheet(rows, True)
+    blurred = cv2.GaussianBlur(clean, (0, 0), 1.8).astype("float32")
+    pieces, share = missing.find(compare.verify.ink(255 - np.clip((255 - blurred) * 2.2, 0, 255).astype("uint8")), compare.verify.ink(clean), page["blocks"],
+                                 {b["id"]: b["bbox"] for b in page["blocks"]}, 150)
+    assert pieces == [] and share == 1
+
+
+def test_an_indented_paragraph_is_not_centred():
+    img, page = _sheet([(170, [("depositarsi presso la segreteria di cui sopra) per rilasciare dichiarazioni o per chiedere", "")], "", True),
+                        (170, [("copia degli atti presso la segreteria di cui sopra;", "")], "", False)], True)
+    formatting.format_page(img, page, True, {"p1b1": (100, page["blocks"][0]["bbox"][2] + 30)})  # as far from the right edge as from the left one
+    assert [q["align"] for q in page["blocks"][0]["paras"]] == ["left"] and page["blocks"][0]["paras"][0]["x"] == pytest.approx(170, abs=5)
 
 
 def test_every_way_to_write_a_bullet():
