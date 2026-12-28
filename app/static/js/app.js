@@ -1,6 +1,6 @@
 import {dateTime, loadLocale, message, num, pct, t} from "./i18n.js";
 import {$, copy, el, getJSON, menuButton, openMenu, postJSON, putJSON, request, save} from "./ui.js";
-import {S, active, boxOf, contentOnly, currentPage, fidelity, groupHidden, groupName, groupOf, isSelected, layoutURL, outdated, pageOf, pages, runURL, sameDescriptions, swatch, typeName} from "./state.js";
+import {S, active, boxOf, contentOnly, currentPage, fidelity, groupHidden, groupName, groupOf, isSelected, layoutURL, outdated, pageOf, pages, previewURL, runURL, sameDescriptions, swatch, typeName} from "./state.js";
 import * as editor from "./editor.js";
 import {around, fillSlots, forgetPlace, mainPane, restore as restorePlace, setupStack, slotOf, slots, toPage, usePage, visiblePart} from "./stack.js";
 import {drawMinimap, drawThumb, drawView, setupMinimap} from "./minimap.js";
@@ -623,7 +623,7 @@ function drawOriginal() {
 function drawSheet(n) {
   if (editor.busy(n)) return; // it is drawn again at the end of the drag
   const [img, layer] = slotOf($("pane-original"), n).children, p = pages()[n - 1];
-  const src = !p ? `/api/documents/${S.doc.id}/preview/${n}` : S.step === "boxes" ? layoutURL(`/pages/${n}.png?v=${p.image}`) : runURL(`/pages/${n}.png`);
+  const src = !p ? previewURL(n) : S.step === "boxes" ? layoutURL(`/pages/${n}.png?v=${p.image}`) : runURL(`/pages/${n}.png`);
   if (img.getAttribute("src") !== src) img.src = src;
   editor.drawBoxes(layer, p, (id, e) => choose(id, e, S.step === "result" && S.view === "original"));
   if (layer.querySelector(".selected")) marked = n;

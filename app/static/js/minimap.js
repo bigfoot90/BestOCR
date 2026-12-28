@@ -2,7 +2,7 @@
 import {pct, t} from "./i18n.js";
 import {shape} from "./editor.js";
 import {centre, mainPane, toPage, visiblePart} from "./stack.js";
-import {S, fidelity, groupOf, layoutURL, pages, problems, runURL} from "./state.js";
+import {S, fidelity, groupOf, layoutURL, pages, previewURL, problems, runURL} from "./state.js";
 import {$, el} from "./ui.js";
 
 let grab = null; // {y, top}: where the drag started
@@ -14,6 +14,13 @@ export const frames = (page, boxes) => boxes.map(([x1, y1, x2, y2]) => {
   return shape("rect", {x: x1 - pad, y: y1 - pad, width: x2 - x1 + 2 * pad, height: y2 - y1 + 2 * pad, class: "issue"});
 });
 
+/** The size of a page is known when its boxes are found: before, it is the one of its picture. */
+function sized({target: img}) {
+  const thumb = img.parentElement;
+  if (!thumb.classList.contains("wait")) return;
+  thumb.style.aspectRatio = `${img.naturalWidth}/${img.naturalHeight}`;
+  drawView();
+}
 export function drawMinimap() {
   const rail = $("rail"), total = S.doc?.pages || 0;
   rail.hidden = S.step === "document" || !total;
@@ -21,7 +28,7 @@ export function drawMinimap() {
   if (rail.dataset.doc !== S.doc.id || rail.children.length !== total) {
     rail.dataset.doc = S.doc.id;
     rail.replaceChildren(...Array.from({length: total}, (_, i) => el("button", {onclick: (e) => { if (!e.detail) toPage(i + 1); }}, // from the keyboard
-      el("span", {className: "thumb"}, el("img", {alt: "", loading: "lazy", draggable: false}), shape("svg", {preserveAspectRatio: "none"}), el("span", {className: "view", hidden: true})),
+      el("span", {className: "thumb"}, el("img", {alt: "", loading: "lazy", draggable: false, onload: sized}), shape("svg", {preserveAspectRatio: "none"}), el("span", {className: "view", hidden: true})),
       el("span", {className: "n"}, i + 1), el("b", {}))));
   }
   for (let n = 1; n <= total; n++) drawThumb(n);
@@ -32,10 +39,10 @@ export function drawThumb(n) {
   if (!b) return;
   const [thumb, , value] = b.children, [img, svg] = thumb.children, found = S.layout.pages[n - 1], p = pages()[n - 1];
   thumb.classList.toggle("wait", !p);
+  // Until its boxes are found, the picture of the large page. A page turned after the result is still as it was in the result.
+  const src = !p ? previewURL(n) : found?.image === p.image ? layoutURL(`/thumbs/${n}.jpg?v=${p.image}`) : runURL(`/pages/${n}.png`);
+  if (img.getAttribute("src") !== src) img.src = src;
   if (p) {
-    // A page turned after the result is still as it was in the result.
-    const src = found?.image === p.image ? layoutURL(`/thumbs/${n}.jpg?v=${p.image}`) : runURL(`/pages/${n}.png`);
-    if (img.getAttribute("src") !== src) img.src = src;
     thumb.style.aspectRatio = `${p.w}/${p.h}`;
     svg.setAttribute("viewBox", `0 0 ${p.w} ${p.h}`);
   }

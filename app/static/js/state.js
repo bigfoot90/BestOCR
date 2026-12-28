@@ -34,6 +34,8 @@ export function problems(n) {
 }
 export const fidelity = (n) => S.run?.pages[n - 1]?.compare?.fidelity;
 export const runURL = (rest = "") => `/api/runs/${S.run.id}${rest}`;
+/** A page as it is in the file, to show until its boxes are found. */
+export const previewURL = (n) => `/api/documents/${S.doc.id}/preview/${n}`;
 export const layoutURL = (rest = "") => `/api/documents/${S.doc.id}/layout${rest}`;
 export const typeName = (type) => t(`types.${type}`);
 export const groupOf = (type) => S.conf.groups.find((g) => g.types.includes(type));
