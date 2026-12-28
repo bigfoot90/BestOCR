@@ -20,7 +20,7 @@ flowchart LR
 |---|---|---|
 | `app` | interface, API, preparation of the pages, boxes, exports, verification | 0.8-1.4 GB, also with a hundred pages |
 | Docker Model Runner | the vision models. It is a service of Docker, not a container of `compose.yaml` | about 2.5 GB for the model that reads, and as much for the one that helps |
-| `structure` | PP-StructureV3 | under 100 MB until it is used, then it leaves the memory after ten minutes |
+| `structure` | PP-StructureV3 | under 100 MB until it is used, 2.5 GB with the models loaded, up to 5 GB while it reads a page with many [formulas](models.md#formula-models), and 0.7 GB after ten minutes without work |
 | `jev` | MiniCPM-OCR Jev, and the models you [write with its address](configuration.md#where-the-models-run) | under 100 MB until it is used, about 3 GB while it works |
 
 ## The path of a page

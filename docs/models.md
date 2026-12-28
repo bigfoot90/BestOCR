@@ -68,6 +68,28 @@ Not in the list, among those we looked at: PP-DocLayout-M and S are faster, but 
 
 Formulas are located by all of them, and the chosen OCR model transcribes them to LaTeX. If the transcription fails or is incomplete, the formula stays in the document as an image. PP-StructureV3 uses the same boxes and reads formulas too, because here it runs on the PaddlePaddle engine: its documentation asks to disable them only with the onnxruntime engine.
 
+## Formula models
+
+PP-StructureV3 is a chain of small models, and the one for the formulas can be chosen, in **Modello delle formule**. It is shown when PP-StructureV3 is the model that reads. The vision models read the formulas by themselves.
+
+| Name for `FORMULA_MODELS` | Model | Formulas right | Time for each formula | Download |
+|---|---|---|---|---|
+| `pp-formulanet-plus-s` (default) | PP-FormulaNet_plus-S | 9 of 12 | 1.2 s | 250 MB |
+| `pp-formulanet-plus-m` | PP-FormulaNet_plus-M | 10 of 12 | 1.9 s | 600 MB |
+| `pp-formulanet-plus-l` | PP-FormulaNet_plus-L | 10 of 12 | 8.5 s | 700 MB |
+| `pp-formulanet-s` | PP-FormulaNet-S | **11 of 12** | **0.7 s** | 230 MB |
+| `pp-formulanet-l` | PP-FormulaNet-L | **11 of 12** | 8.0 s | 700 MB |
+| `unimernet` | UniMERNet | **11 of 12** | 3.4 s | 1.6 GB |
+
+- They read one page with 12 formulas set in type (fractions, sums, an integral, a matrix, a system), on 4 cores. It is a small trial, and one formula more or less says little: try them on yours.
+- Most of the errors are small: a comma or a dot that is not there, a missing bracket. PP-FormulaNet_plus-S only added a comma, a full stop or a brace in three formulas; UniMERNet lost the shape of the matrix.
+- In the three-page document of the screenshots PP-FormulaNet_plus-S takes the index *i* of a sum for a *j*; PP-FormulaNet-S reads it right.
+- Changing the model loads PP-StructureV3 again, about half a minute.
+- The memory is about the same with all of them: the `structure` container takes 3 to 5 GB of RAM while it reads that page, and about 2.5 GB when it has finished (3.7 GB with UniMERNet).
+- LaTeX_OCR_rec, the last one that PaddleOCR has, is not in the list because it stops with an error on this version of PaddlePaddle.
+
+Changing it and confirming again reads only the formulas. In **Altri modelli** PP-StructureV3 uses the one chosen last, or the first of the list.
+
 ## Decision models and Docker Model Runner
 
 llama.cpp serves decision models on a dedicated endpoint, `/v1/systemone`. DMR does not forward it: version 1.2.11 answers 404, and the route is not in the code as of 23 December 2026. For this reason the app queries Jev-Vision through the chat endpoint and reads the probability of each answer. MiniCPM-OCR Jev works only with that endpoint, so it runs outside DMR, in the container `jev` (see [The two JEV models](verification.md#the-two-jev-models)).

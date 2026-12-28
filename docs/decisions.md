@@ -103,10 +103,21 @@ One would be simpler, but none of the three runs everything:
 | Where | Why |
 |---|---|
 | Docker Model Runner | the vision models. It is a plugin of Docker, installed and updated with it, and the models can be used by other programs too |
-| `structure` container | PP-StructureV3 is not one model but a chain of small ones, on PaddlePaddle. With onnxruntime its documentation asks to turn the formulas off. It is apart from the app because its image weighs 2.8 GB, and because in this way its memory can be freed |
+| `structure` container | PP-StructureV3 is not one model but a chain of small ones, on PaddlePaddle. With onnxruntime its documentation asks to turn the formulas off. It is apart from the app because its image weighs 1.7 GB, and because in this way its memory can be freed |
 | `jev` container | MiniCPM-OCR Jev answers only on the endpoint `/v1/systemone` of llama.cpp, which [Docker Model Runner does not forward](models.md#decision-models-and-docker-model-runner). The container uses the llama.cpp already inside the image of Docker Model Runner, so there is no other program to build. It can run the other vision models too, if you write its address before them |
 
 The layout models and PP-OCRv6 are light and always needed, so they run inside the app, on onnxruntime.
+
+### Ubuntu and not Alpine
+
+Alpine Linux is known for small images, so the app was built on it too. It worked, at about the same speed, but the image was larger:
+
+| | Ubuntu, as before | Alpine | Ubuntu, now |
+|---|---|---|---|
+| `app` | 1639 MB | 1779 MB | **1193 MB** |
+| `structure` | 2043 MB | not possible: PaddlePaddle has no version for it | **1734 MB** |
+
+The base is a small part of the total: 84 MB for Ubuntu 24.04 and 9 MB for Alpine. LibreOffice, OpenCV and the engines of the models are the rest, and Alpine has LibreOffice and OpenCV only with their graphical interface. Ubuntu has a LibreOffice without it. What made the images lighter was taking away the windows of OpenCV, with OpenGL and Qt, that nobody sees in a container.
 
 ## Models left out
 

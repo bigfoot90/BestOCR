@@ -13,10 +13,10 @@ Copy `.env.example` to `.env`, change what you need, then run `docker compose up
 | `THREADS` | `4` | threads used by the models |
 | `LAYOUT_MODELS` | all the [layout models](models.md#layout-models) | models that can find the boxes, separated by commas (see [Choosing the models](#choosing-the-models)) |
 | `OCR_MODELS` | PaddleOCR-VL, PP-StructureV3, Xiaomi-OCR-0, GLM-OCR, MiniCPM-OCR | models that can read the text, separated by commas |
+| `FORMULA_MODELS` | all the [formula models](models.md#formula-models) | models that can read the formulas for PP-StructureV3, separated by commas |
 | `DESCRIPTION_MODELS` | Qwen3-VL 2B, Qwen3-VL 4B | models that can write the descriptions, separated by commas |
 | `DECISION_MODELS` | Jev-Vision 2B, Qwen3-VL 2B | models that can look for the captions, separated by commas |
 | `SIMILARITY_MODELS` | `image`, `pp-ocrv6`, `minicpm-ocr-jev`, `jev-vision` | ways to check the words, separated by commas |
-| `FORMULA_MODEL` | `PP-FormulaNet_plus-S` | formula model of PP-StructureV3 |
 
 The server of a model is written in front of it, in the same lists: see [Where the models run](#where-the-models-run).
 
@@ -24,12 +24,13 @@ A variable with the same name already set in the shell wins over the `.env` file
 
 ## Choosing the models
 
-There are five choices for each document, each with its own variable:
+There are six choices for each document, each with its own variable:
 
 | Variable | Job of the models | Entries |
 |---|---|---|
 | `LAYOUT_MODELS` | find the boxes | short names of the [layout models](models.md#layout-models) |
 | `OCR_MODELS` | read them | short names or references |
+| `FORMULA_MODELS` | read the formulas, when PP-StructureV3 reads the rest | names of the [formula models](models.md#formula-models) |
 | `DESCRIPTION_MODELS` | describe pictures, stamps and signatures | short names, `qwen3-vl-2b` and `qwen3-vl-4b`, or references |
 | `DECISION_MODELS` | look for the [caption](descriptions.md#captions) of each picture | short names, `jev-vision` and `qwen3-vl-2b`, or references |
 | `SIMILARITY_MODELS` | [check the words](verification.md#checking-the-words-too) of the result | short names or references |
@@ -38,8 +39,8 @@ They follow the same rules:
 
 - The entries are separated by commas, in the order in which the interface shows them. **The first one is selected at start.**
 - Without a value all the models of `.env.example` are there, starting from those tested the most.
-- **With a single entry the choice disappears from the interface**, which has one line less. If the only entry is in `OCR_MODELS`, the last step disappears too, because there is nothing to compare with. The model of the captions is shown only with the descriptions on, because it has no other use.
-- A reference is the name of a model in Docker Hub (`ai/...`) or Hugging Face (`hf.co/...`). All of them but the layout models can have the [server that runs them](#where-the-models-run) in front.
+- **With a single entry the choice disappears from the interface**, which has one line less. If the only entry is in `OCR_MODELS`, the last step disappears too, because there is nothing to compare with. The model of the captions is shown only with the descriptions on, and the one of the formulas only with PP-StructureV3, because they have no other use.
+- A reference is the name of a model in Docker Hub (`ai/...`) or Hugging Face (`hf.co/...`). All of them but the layout and formula models can have the [server that runs them](#where-the-models-run) in front.
 - An entry that cannot be used is left out, and the interface says why.
 - Nothing has to be rebuilt: `docker compose up -d` is enough.
 
@@ -63,7 +64,7 @@ In `SIMILARITY_MODELS` each entry is `image`, `pp-ocrv6`, `minicpm-ocr-jev`, `je
 
 A model that has not been downloaded yet is marked in the interface, with a button to download it.
 
-Layout models run inside the app, which downloads the chosen one by itself the first time it is used, and checks that the file is the expected one.
+Layout models run inside the app, which downloads the chosen one by itself the first time it is used, and checks that the file is the expected one. The formula models are downloaded in the same way by the `structure` container.
 
 The `models` section of Docker Compose is not used, because there every model has to be written by hand in the file: a list in a variable cannot fill it.
 
