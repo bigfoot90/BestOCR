@@ -45,7 +45,7 @@ Choose the model that reads, the one that finds the boxes, sheet size, language 
 
 ### 2. Riquadri
 
-The server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them.
+The server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them. If the OCR model is not there yet, it opens the settings with the button to download it.
 
 ![The table is selected: its handles, and the bar to change its type or delete it](images/boxes.png)
 
