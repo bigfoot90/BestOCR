@@ -10,7 +10,7 @@ flowchart LR
   subgraph Computer
     A["app<br>web interface, API, queue<br>layout model and PP-OCRv6 on onnxruntime"]
     A -->|images of the boxes| D["Docker Model Runner<br>OCR, captions"]
-    A -->|pictures| Q["descriptions<br>llama.cpp with Qwen3-VL"]
+    A -->|pictures| Q["llama-cpu<br>llama.cpp for Qwen3-VL"]
     A -->|page and boxes| S["structure<br>PP-StructureV3 on PaddlePaddle"]
     A -->|original, text, copy| J["jev<br>llama.cpp for MiniCPM-OCR Jev"]
   end
@@ -22,7 +22,7 @@ flowchart LR
 | `app` | interface, API, preparation of the pages, boxes, exports, verification | 0.8-1.4 GB, also with a hundred pages |
 | Docker Model Runner | the vision models. It is a service of Docker, not a container of `compose.yaml` | about 2.5 GB for the model that reads, and as much for the one that helps |
 | `structure` | PP-StructureV3 | under 100 MB until it is used, 2.5 GB with the models loaded, up to 5 GB while it reads a page with many [formulas](models.md#formula-models), and 0.7 GB after ten minutes without work |
-| `descriptions` | Qwen3-VL 2B, on the [processor only](configuration.md#the-container-of-the-descriptions) | about 3 GB |
+| [`llama-cpu`](configuration.md#the-container-llama-cpu) | Qwen3-VL, and the models you write with its address, on the processor only | under 100 MB until it is used, about 3 GB while Qwen3-VL 2B works |
 | `jev` | MiniCPM-OCR Jev, and the models you [write with its address](configuration.md#where-the-models-run) | under 100 MB until it is used, about 3 GB while it works |
 
 ## The path of a page

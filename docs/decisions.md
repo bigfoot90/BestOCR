@@ -104,7 +104,7 @@ One would be simpler, but none of them runs everything:
 |---|---|
 | Docker Model Runner | the vision models. It is a plugin of Docker, installed and updated with it, and the models can be used by other programs too |
 | `structure` container | PP-StructureV3 is not one model but a chain of small ones, on PaddlePaddle. With onnxruntime its documentation asks to turn the formulas off. It is apart from the app because its image weighs 1.7 GB, and because in this way its memory can be freed |
-| `descriptions` container | Qwen3-VL on the processor. A graphics card used by Docker Model Runner may be unable to run it, and moving all of Docker Model Runner to the processor would slow down the models that read |
+| `llama-cpu` container | the models that the graphics card used by Docker Model Runner cannot run, such as Qwen3-VL on an old Intel one. The app does not move a model to the processor by itself: who installs it decides, by writing the address |
 | `jev` container | MiniCPM-OCR Jev answers only on the endpoint `/v1/systemone` of llama.cpp, which [Docker Model Runner does not forward](models.md#decision-models-and-docker-model-runner). The container uses the llama.cpp already inside the image of Docker Model Runner, so there is no other program to build. It can run the other vision models too, if you write its address before them |
 
 The layout models and PP-OCRv6 are light and always needed, so they run inside the app, on onnxruntime.
