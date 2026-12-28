@@ -217,7 +217,11 @@ function pollLayout() {
     const {pages, ...rest} = next;
     Object.assign(layout, rest);
     if (active(layout)) pollLayout();
-    if (!active(layout)) { draw(); return; }
+    if (!active(layout)) {
+      draw();
+      if (!modelReady()) await loadConf(); // its server may have been too busy to answer
+      return;
+    }
     progress(); drawMinimap(); drawEditBar();
     if (S.step !== "boxes" || !fresh.length) return;
     for (const p of fresh) drawSheet(p.n);
@@ -322,9 +326,13 @@ function need(id) {
   const m = helper(id);
   if (m.ready) return;
   toDownload = {id, value: m.value};
-  setPanel(true); // with the button to download it
+  missing(t(`${id}_missing`, {model: m.name}));
+}
+/** Stops for a model that is not there, and opens the panel with the button to download it. */
+function missing(why) {
+  setPanel(true);
   setTimeout(() => $("model-status").scrollIntoView({block: "nearest"}));
-  throw new Error(t(`${id}_missing`, {model: m.name}));
+  throw new Error(why);
 }
 let changes = Promise.resolve(); // one after the other, in the order of the clicks
 /** The option and its models, as they are in the panel or as given, for the result on screen. */
@@ -377,6 +385,11 @@ const confirmBoxes = guard(async () => {
     S.layout.boxes = (await getJSON(layoutURL())).boxes;
     if (!S.layout.pages.some((p) => p.blocks.length)) throw new Error(t("no_boxes"));
     let run = upToDate();
+    if (!run && !modelReady()) { // it may have arrived since the last look
+      await loadConf();
+      $("confirm").disabled = true;
+      if (!modelReady()) missing(t("model_not_ready"));
+    }
     const {descriptions, descriptor, decider, similarity} = reading();
     const change = async (send) => { try { Object.assign(run, await send()); S.run = null; } catch (e) { fail(e); } };
     if (run && run.options.similarity !== similarity) await change(() => postJSON(`/api/runs/${run.id}/verify`, {hidden: run.hidden || [], similarity}));
@@ -528,7 +541,7 @@ function drawEditBar() {
   $("edit-hint").textContent = S.drawing ? t("hint_draw") : t(busy ? "hint_wait" : "hint_edit");
   const valid = ready && upToDate();
   $("confirm").textContent = t(valid ? "go_result" : "confirm");
-  $("confirm").disabled = !ready || !valid && !modelReady();
+  $("confirm").disabled = !ready; // without its model a click tells what to do
   $("confirm").title = !ready ? t("confirm_wait") : valid ? "" : t(modelReady() ? "confirm_help" : "model_not_ready", {model: currentModel().name});
 }
 function draw() {
