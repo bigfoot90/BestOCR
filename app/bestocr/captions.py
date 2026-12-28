@@ -9,7 +9,7 @@ import string
 
 import cv2
 
-from . import dmr, recon, textfmt
+from . import llm, recon, textfmt
 
 NEAR = 6           # text boxes offered to the model
 FAR = 0.33         # how far a caption can be, as a share of the page height
@@ -79,7 +79,7 @@ def find(spec, img, fig, blocks, page, taken=()):
     opts.append(NONE)
     letters = string.ascii_uppercase[:len(opts)]
     prompt = f"Question: {QUESTION}\n" + "\n".join(f"{a}. {o}" for a, o in zip(letters, opts)) + "\nAnswer with one option letter only."
-    p = dmr.choose(spec, picture(img, fig, near), SYSTEM, prompt, letters)
+    p = llm.choose(spec, picture(img, fig, near), SYSTEM, prompt, letters)
     best = max(p, key=p.get)
     i = letters.index(best)
     return (near[i] if i < len(near) else None), p[best]

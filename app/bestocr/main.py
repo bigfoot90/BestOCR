@@ -3,7 +3,7 @@ import logging
 import re
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 
@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import boxes, config, content, dmr, engine, export, imaging, pages, render, similarity, verify
+from . import boxes, config, content, engine, export, imaging, pages, render, servers, verify
 from .messages import msg
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -47,6 +47,17 @@ async def guard(request: Request, call_next):
 
 def fail(status, key, **args):
     raise HTTPException(status, msg(key, **args))
+
+
+@contextmanager
+def usable():
+    """The errors of the servers of the models, as answers of the API."""
+    try:
+        yield
+    except servers.Unreachable as e:
+        raise HTTPException(503, e.message) from e
+    except servers.ModelError as e:
+        raise HTTPException(409, e.message) from e
 
 
 def get_doc(i):
@@ -104,31 +115,29 @@ def health():
 
 @app.get("/api/config")
 def conf():
-    tags = dmr.available()
+    seen = servers.look_at([m for group in config.lists().values() for m in group.values()])
 
-    def model(m):
-        ref = m.get("ref")
-        return {"id": m.get("id"), "name": m["name"], "kind": m.get("kind"), "engine": m.get("engine", "dmr"), "page": bool(m.get("page")), "size_gb": m.get("size_gb"),
-                "ref": ref, "ready": not ref or dmr.has(ref, tags), "pull": dmr.pulls.get(ref)}
+    def model(group, m):
+        """up: its server answers. ready: the model can be used. pulls: its server can download it."""
+        server = seen.get(m.get("url")) if m.get("model") else None  # what runs without one is always there
+        return {"id": m["id"], "list": group, "name": m.get("name"), "kind": m.get("kind"), "engine": m["engine"], "page": bool(m.get("page")), "size_gb": m.get("size_gb"),
+                "ref": m.get("ref"), "server": m.get("url") and config.shown(m["url"]), "up": not m.get("model") or server is not None,
+                "ready": not m.get("model") or server is not None and servers.find(m, server) is not None,
+                "pulls": server is not None and server.pulls, "pull": servers.pulls.get((m.get("url"), m.get("model")))}
 
-    return {"dmr": tags is not None, "dmr_url": config.DMR_URL, "locale": config.LOCALE,
-            "models": [model(m) for m in config.MODELS.values()],
-            "descriptors": [model(m) for m in config.DESCRIPTORS.values()], "decider": model(config.DECIDER),
+    return {"dmr": seen.get(config.DMR_URL, True) is not None, "dmr_url": config.DMR_URL, "problems": config.PROBLEMS, "locale": config.LOCALE,
+            **{name: [model(name, m) for m in group.values()] for name, group in config.lists().items()},
             "groups": [{"id": k, "color": c, "types": types} for k, (c, types) in config.GROUPS.items()],
             "layouts": [{"id": k, "name": m["name"]} for k, m in config.LAYOUTS.items()],
-            "languages": list(config.LANGUAGES), "default_dpi": config.DPI, "sheets": config.SHEETS,
-            "decider_judges": config.SIMILARITY == "jev" and not config.JUDGE, "jev_threshold": similarity.threshold()}
+            "languages": list(config.LANGUAGES), "default_dpi": config.DPI, "sheets": config.SHEETS}
 
 
-@app.post("/api/models/{mid}/pull")
-def pull(mid: str):
-    spec = {m["id"]: m for m in (*config.MODELS.values(), *config.DESCRIPTORS.values(), config.DECIDER)}.get(mid)
-    if not spec or not spec.get("ref"):
-        fail(404, "model_not_found")
-    if dmr.available() is None:
-        fail(503, "dmr_unreachable", detail=config.DMR_URL)
-    dmr.pull(spec["ref"])
-    return dmr.pulls[spec["ref"]]
+@app.post("/api/{group}/{mid}/pull")
+def pull(group: Literal["models", "descriptors", "deciders", "similarities"], mid: str):
+    """Downloads a model of one of the lists of /api/config: the same one may be on different servers in two of them."""
+    spec = next((m for m in config.lists()[group].values() if m["id"] == mid and m.get("model")), None) or fail(404, "model_not_found")
+    with usable():
+        return servers.pull(spec)
 
 
 @app.post("/api/documents")
@@ -169,8 +178,8 @@ def upload(file: UploadFile, sheet: Annotated[str, Form()] = config.SHEET):
 
 def _summary(r):
     return {k: r.get(k) for k in ("id", "doc", "model", "model_name", "options", "status", "phase", "progress", "created",
-                                  "metrics", "error", "warnings", "layout_model", "context", "hidden", "composed", "boxes")} \
-        | {"undescribed": engine.undescribed(r) if r["status"] not in ("queued", "running") else 0}
+                                  "metrics", "error", "warnings", "layout_model", "hidden", "composed", "boxes")} \
+        | {"undescribed": 0 if engine.active(r) else engine.undescribed(r)}
 
 
 def _state(lay):
@@ -290,6 +299,8 @@ class Options(BaseModel):
     model: str = "paddleocr-vl"
     descriptions: bool = True
     descriptor: str = config.DESCRIPTOR["ref"]
+    decider: str = config.DECIDER["ref"]  # looks for the captions of the pictures to describe
+    similarity: str = config.SIMILARITY["id"]  # how the words are checked
     comparison: bool = False  # made for the comparison: it does not replace the result on screen
     mode: Literal["faithful", "content"] = "faithful"  # content: whole pages, only their Markdown
 
@@ -309,20 +320,62 @@ def process(i: str, o: Options):
     spec = config.MODELS.get(o.model) or fail(404, "model_not_found")
     if whole and not spec.get("page"):
         fail(422, "model_needs_boxes", model=spec["name"])
-    if spec["engine"] == "dmr":
-        tags = dmr.available()
-        if tags is None:
-            fail(503, "dmr_unreachable", detail=config.DMR_URL)
-        if not dmr.has(spec["ref"], tags):
-            fail(409, "model_missing", model=spec["name"])
+    if spec.get("model"):
+        with usable():
+            servers.require(spec)
     return _summary(engine.start(i, o.model, o.model_dump(exclude={"model"})))
 
 
 @app.get("/api/runs/{i}")
 def run(i: str):
     r = get_run(i)
-    return {**_summary(r), "pages": [{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "image", "blocks", "columns")}
-                                     | {"ready": p.get("ready", True), "compare": p.get("compare"), "figures": p.get("figures", [])} for p in r["pages"]]}
+    ids = {b["id"] for p in r["pages"] for b in engine.pictures(p)}
+    known = lambda blocks: [{k: v for k, v in b.items() if k not in ("desc_made", "desc_doubt", "caption_made")} | {"picture": b["id"] in ids} for b in blocks]
+    return {**_summary(r), "pages": [{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "image", "columns")}
+                                     | {"ready": p.get("ready", True), "compare": p.get("compare"), "blocks": known(p["blocks"]), "figures": known(p.get("figures", []))} for p in r["pages"]]}
+
+
+def get_describable(i, ref=None, seeker=None, ids=None, write=True):
+    """Result whose descriptions can change. The models that write them and look for the captions have to be there only if they have something to do."""
+    r = get_run(i)
+    if not r["composed"] and not engine.active(r):
+        fail(409, "run_not_done")
+    spec, other = config.DESCRIPTORS.get(ref) or engine.descriptor(r), config.DECIDERS.get(seeker)
+    again = other is not None and other is not engine.decider(r) and not engine.whole(r)
+    needed = [spec] * engine.lacking(r, spec["ref"], ids, again) + [other] * again if write else []
+    with usable():
+        for m in needed:
+            servers.require(m)
+    return r
+
+
+class Descriptions(BaseModel):
+    descriptions: bool
+    descriptor: str | None = None  # None: the same as before
+    decider: str | None = None
+
+
+@app.put("/api/runs/{i}/descriptions")
+def descriptions(i: str, o: Descriptions):
+    """Describes every picture that needs it, or takes off the descriptions added in this way. The text is not read again."""
+    r = get_describable(i, o.descriptor, o.decider, write=o.descriptions)
+    engine.set_descriptions(r, o.descriptions, o.descriptor, o.decider)
+    return _summary(r)
+
+
+class Pictures(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=1000)
+    describe: bool
+
+
+@app.post("/api/runs/{i}/pictures")
+def pictures(i: str, o: Pictures):
+    """Describes some pictures, or takes their description off."""
+    r = get_describable(i, ids=o.ids, write=o.describe)
+    if set(o.ids) - {b["id"] for p in r["pages"] for b in engine.pictures(p)}:
+        fail(422, "not_a_picture")
+    engine.set_pictures(r, set(o.ids), o.describe)
+    return _summary(r)
 
 
 @app.post("/api/runs/{i}/reference")
@@ -336,6 +389,7 @@ def reference(i: str, ref: Reference):
 
 class Check(BaseModel):
     hidden: list[str] = Field([], max_length=len(config.TYPES))
+    similarity: str | None = None  # None: the same as before
 
 
 @app.post("/api/runs/{i}/verify")
@@ -343,7 +397,7 @@ def check(i: str, c: Check):
     r = get_boxed(i)
     if bad := set(c.hidden) - set(config.TYPES):
         fail(422, "unknown_type", type=sorted(bad)[0])
-    engine.recheck(r, set(c.hidden))
+    engine.recheck(r, set(c.hidden), c.similarity)
     return _summary(r)
 
 
@@ -355,7 +409,7 @@ def compare_image(i: str, n: int, view: Annotated[str, Path(pattern=r"^(original
 
 @app.post("/api/runs/{i}/cancel")
 def stop(i: str):
-    if get_run(i)["status"] in ("queued", "running"):
+    if engine.active(get_run(i)):
         engine.cancel(i)
     return {"ok": True}
 
@@ -370,7 +424,7 @@ def page_image(i: str, n: int):
 def crop(i: str, b: str):
     r = get_run(i)
     for p in r["pages"]:
-        for x in p["blocks"]:
+        for x in p["blocks"] + p.get("figures", []):
             if x["id"] == b:
                 img = cv2.imread(str(engine.run_dir(r) / f"page-{p['n']}.png"))
                 return Response(imaging.png(imaging.crop(img, x["bbox"], 4)), media_type="image/png")

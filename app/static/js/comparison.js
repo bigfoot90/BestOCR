@@ -6,7 +6,7 @@ import {metricRows} from "./metrics.js";
 import {frames} from "./minimap.js";
 import {fillPage} from "./pages.js";
 import {restore} from "./stack.js";
-import {S, active, outdated, sameDescriptions, typeName} from "./state.js";
+import {S, active, outdated, typeName} from "./state.js";
 import {$, el, postJSON} from "./ui.js";
 
 let app = null, shown = "";
@@ -15,21 +15,12 @@ export const setupComparison = (actions) => { app = actions; };
 export const forgetComparison = () => { S.compared = null; shown = ""; };
 
 export const comparing = () => (S.doc?.runs || []).filter((r) => r.options.comparison && r.id !== S.run?.id && active(r));
-/** Latest result of a model with the same boxes and descriptions as the one on screen. */
+/** Latest result of a model with the same boxes as the one on screen. The server gives all of them the same descriptions. */
 function resultOf(model) {
-  const runs = S.doc.runs.filter((r) => r.model === model && r.boxes === S.run.boxes && sameDescriptions(r.options, S.run.options));
+  const runs = S.doc.runs.filter((r) => r.model === model && r.boxes === S.run.boxes);
   return runs.find((r) => r.id === S.run.id) || runs.findLast(active) || runs.findLast((r) => r.composed) || runs.at(-1);
 }
-const read = async (model, {descriptions, descriptor}) => S.doc.runs.push(await postJSON(`/api/documents/${S.doc.id}/runs`, {model, descriptions, descriptor, comparison: true}));
-/** Descriptions switched on or off, or written by another model, after a comparison: the other versions follow. The text of the same boxes is not read again. */
-export async function alignComparison(run) {
-  const done = S.doc.runs.filter((r) => r.boxes === run.boxes && r.composed);
-  for (const {id, ready} of S.conf.models) {
-    const mine = done.filter((r) => r.model === id);
-    if (ready && id !== run.model && mine.length && !mine.some((r) => sameDescriptions(r.options, run.options))) await read(id, run.options);
-  }
-  app.watch();
-}
+const read = async (model, {descriptions, descriptor, decider, similarity}) => S.doc.runs.push(await postJSON(`/api/documents/${S.doc.id}/runs`, {model, descriptions, descriptor, decider, similarity, comparison: true}));
 const toRead = (m) => { const r = resultOf(m.id); return m.ready && !active(r) && !r?.composed; };
 const start = async () => {
   for (const m of S.conf.models.filter((x) => S.compared.has(x.id) && toRead(x))) await read(m.id, S.run.options);

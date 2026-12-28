@@ -2,7 +2,7 @@
    The page is changed here at once and saved on the server shortly after. */
 import {num, t} from "./i18n.js";
 import {slotOf, usePage} from "./stack.js";
-import {S, boxTypes, currentPage, groupOf, layoutURL, pageOf, pages, swatch, typeName} from "./state.js";
+import {S, boxTypes, currentPage, groupOf, isSelected, layoutURL, pageOf, pages, swatch, typeName} from "./state.js";
 import {$, el, request} from "./ui.js";
 
 const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"], SMALLEST = 8, SVG = "http://www.w3.org/2000/svg";
@@ -38,14 +38,14 @@ export function drawBoxes(svg, page, click) {
   };
   if (!S.hidden.has("column")) page.columns.forEach(([x1, y1, x2, y2]) => rect([x1 - 6, y1 - 6, x2 + 6, y2 + 6], "column", "column"));
   for (const b of page.blocks.filter((x) => !S.hidden.has(x.type)).sort((a, b) => area(b.bbox) - area(a.bbox))) {
-    const e = rect(b.bbox, b.type, b.id === S.selected ? "selected" : "");
+    const e = rect(b.bbox, b.type, isSelected(b.id) ? "selected" : "");
     const name = b.score == null ? typeName(b.type) : t("box_title", {type: typeName(b.type), confidence: num(b.score * 100, 0)});
     e.append(shape("title", {}));
     e.firstChild.textContent = name;
     e.dataset.id = b.id;
     e.setAttribute("tabindex", 0); e.setAttribute("role", "button"); e.setAttribute("aria-label", name);
-    if (!edit) e.addEventListener("click", () => click(b.id));
-    e.addEventListener("keydown", (k) => { if (k.key === "Enter" || k.key === " ") { k.preventDefault(); k.stopPropagation(); click(b.id); } });
+    if (!edit) e.addEventListener("click", (k) => click(b.id, k));
+    e.addEventListener("keydown", (k) => { if (k.key === "Enter" || k.key === " ") { k.preventDefault(); k.stopPropagation(); click(b.id, k); } });
   }
   if (edit && home() === page) drawHandles(svg, page);
   if (focused) svg.querySelector(`[data-id="${focused}"]`)?.focus({preventScroll: true});

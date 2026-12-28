@@ -1,6 +1,6 @@
 # BestOCR
 
-Local web application that turns PNG, JPG and PDF scans without text into editable documents. It runs on CPU, in Docker containers, with the models served by Docker Model Runner (DMR).
+Local web application that turns PNG, JPG and PDF scans without text into editable documents. It runs on CPU, in Docker containers, with the models served by Docker Model Runner (DMR) or by [another server](#where-the-models-run).
 
 The interface is in Italian for now. All its texts are in one file, so [translations](#contributing) are easy to add.
 
@@ -27,7 +27,7 @@ docker model pull hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
 
 Open <http://localhost:8080>, choose the settings and drop a document: the pages are prepared at once, then you check the boxes and start the recognition. Models can also be downloaded from the interface.
 
-On first use the app downloads the layout model (about 135 MB) and the `structure` container downloads the PP-StructureV3 models. After that the network is no longer needed. Documents never leave the computer, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
+On first use the app downloads the layout model (about 135 MB) and the `structure` container downloads the PP-StructureV3 models. The `jev` container uses the image of Docker Model Runner, 355 MB if it is not on the computer yet, and downloads its model only if you [ask for it](#the-two-jev-models). After that the network is no longer needed. Documents never leave the computer, unless you write [the address of another one](#where-the-models-run) before a model, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
 
 The app only answers to the computer it runs on. To open it from another computer on the network, copy `.env.example` to `.env`, set `BIND=0.0.0.0` and restart. The app has no password: whoever reaches the port sees every document.
 
@@ -51,7 +51,7 @@ How the content mode works:
 
 1. The pages are prepared and their boxes found as in the faithful mode, in a few seconds per page. Here the boxes only tell where the pictures are and which lines are headers and footers.
 2. Each page is sent to the model with the request published by its authors. The answer becomes Markdown: tables as Markdown tables, or HTML when they have merged cells, and formulas in LaTeX.
-3. With **Descrivi gli elementi grafici**, the model of the descriptions writes a sentence for every picture, also for those with a caption, because who has only the text cannot see them. For a chart the reading model adds a table with its data. Both are a quote (`>`) after the caption, or where the picture was.
+3. With **Descrivi gli elementi grafici**, the model of the descriptions writes a sentence for every picture, also for those with a caption, because who has only the text cannot see them. For a chart the reading model adds a table with its data. Both are a quote (`>`) after the caption, or where the picture was. The pictures have a coloured box on the original, so that you can also [choose which ones to describe](#descriptions-when-you-want-them).
 4. The Markdown is compared with the quick reading of PP-OCRv6 made to find the boxes. Pages with large differences are reported.
 
 The model is **Xiaomi-OCR-0**, so there is nothing to choose: of the four vision models it is the only one made for this too. The authors of the others describe pipelines with boxes, and on whole pages they lose the structure:
@@ -80,10 +80,10 @@ A model of `OCR_MODELS` is offered in this mode if it has a `page` request in `a
 
 This is the faithful mode. Finding the boxes and reading them are two separate jobs. The bar above the document shows where you are; you can go back at any time.
 
-1. **Documento** (document): choose the model that reads, the one that finds the boxes, sheet size, language and DPI, then drop the file. Here you also choose whether to describe pictures, stamps and signatures, and with which model (see [Choosing the models](#choosing-the-models)).
+1. **Documento** (document): choose the model that reads, the one that finds the boxes, sheet size, language and DPI, then drop the file. Here you also choose whether to describe pictures, stamps and signatures, and the models that write the descriptions, look for the captions and check the words (see [Choosing the models](#choosing-the-models)): you can change your mind later.
 2. **Riquadri** (boxes): the server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them.
-3. **Risultato** (result): the rebuilt document, next to the original. Pages appear as they are read. When the last one is ready the document can be downloaded, without waiting for the descriptions: those arrive later, one by one.
-4. **Verifica** (check): what is missing or in excess compared with the original, and a value for each page (see [Verification](#verification)). Every piece has a button that goes back to its box, or adds one where there was none.
+3. **Risultato** (result): the rebuilt document, next to the original. Pages appear as they are read. When the last one is ready the document can be downloaded, without waiting for the descriptions: those arrive later, one by one, and can be [asked for or taken off](#descriptions-when-you-want-them) at any time.
+4. **Verifica** (check): what is missing or in excess compared with the original, and a value for each page (see [Verification](#verification)). Every piece has a button that goes back to its box, or adds one where there was none. **Modello di similarità** (similarity model), in the settings, [checks the words too](#checking-the-words-too).
 5. **Altri modelli** (other models), optional: other models read the same boxes. The versions are side by side and the words that do not match in all of them are highlighted, then listed next to the crop of the original. **Usa questo risultato** makes one of them the result of the document.
 
 The value of the whole document, the mean of its pages, is always visible at the top right.
@@ -107,13 +107,13 @@ What is in no box does not reach the result: that is how to leave something out,
 The document takes all the space left by thin bars, and the window itself never scrolls.
 
 - **One document at a time**: **Nuova scansione** (new scan) goes back to the start, after asking if something is still running. Reloading the page returns to the document on screen.
-- **Settings and metrics** are in a panel on the left, opened and closed with **Impostazioni** at the bottom left. Sheet, layout, language and DPI can be changed in the first step, OCR model and descriptions also in the second. A choice with a single entry is not shown. It starts open from 1200 px wide and closed below. From 900 px it sits beside the document and your choice is remembered; below, it opens over the document.
+- **Settings and metrics** are in a panel on the left, opened and closed with **Impostazioni** at the bottom left. Sheet, layout, language and DPI can be changed in the first step, the OCR model also in the second, the descriptions, their models and the similarity model always: with a result on screen they act on it, and its text is not read again. Each result keeps the models it was made with, and the settings show them when you open it. A choice with a single entry is not shown. It starts open from 1200 px wide and closed below. From 900 px it sits beside the document and your choice is remembered; below, it opens over the document.
 - **Pages** are one below the other, as in a word processor: at the end of one, the next begins. The page number in the toolbar follows, and pressing it lists all the pages.
 - **The minimap** on the right shows every page in small, in all the steps after the first, with its boxes in their colours and its value. A light grey layer covers the part of the sheet that is on screen. In the check and in the comparison the other boxes fade, and a thick red frame marks what to look into: missing or repeated pieces, and boxes that the models read differently. The same frame is on the sheets. The whole column is a scrollbar: click where you want to go, or drag. It is narrower below 900 px and leaves its place to the document below 480 px.
 - **Side by side**, every block of the result is at the height it has in the original, and the two pages scroll together.
 - **Boxes** have a colour for each kind of content: titles, columns, text, tables, images, charts, captions, formulas, signatures and stamps, headers and footers, page numbers. The legend under the document shows and hides them.
 - **On small windows** only the current step keeps its name, and tools that do not fit in the toolbar move to the **⋮** menu.
-- **Right click** on a box to copy its text, save its crop, see its details or filter by type. Right click elsewhere on the page for zoom, pages, boxes and downloads. Shift + right click, or a text selection, keeps the browser menu.
+- **Right click** on a box to copy its text, save its crop, see its details or filter by type, and on a picture of the result also to have it described. Right click elsewhere on the page for zoom, pages, boxes and downloads. Shift + right click, or a text selection, keeps the browser menu.
 - **Keyboard**: ← and → change page, ↑, ↓, Page Up, Page Down, Home and End scroll, + and − zoom, 0 returns to automatic zoom, Esc closes. Ctrl + wheel zooms too.
 
 ## Models
@@ -125,49 +125,86 @@ The document takes all the space left by thin bars, and the window itself never 
 | GLM-OCR | vision | DMR | Docker `ai/` catalog |
 | MiniCPM-OCR 1.0 | vision | DMR | official OpenBMB GGUF |
 | PP-StructureV3 | pipeline | `structure` container, PaddlePaddle | PaddleOCR 3.8 |
-| Qwen3-VL 2B and 4B | descriptions only | DMR | Docker `ai/` catalog |
+| Qwen3-VL 2B and 4B | descriptions; the 2B also captions | DMR | Docker `ai/` catalog |
 | PP-DocLayoutV4 and the other [layout models](#layout-models) | boxes | onnxruntime, inside the app | Hugging Face |
-| Jev-Vision 2B | captions, plus similarity if enabled | DMR | third-party GGUF |
-| MiniCPM-OCR Jev | similarity only, if enabled | `jev` container, llama.cpp | official OpenBMB GGUF |
+| Jev-Vision 2B | captions, similarity | DMR | third-party GGUF |
+| MiniCPM-OCR Jev | similarity | `jev` container, llama.cpp | official OpenBMB GGUF |
+| PP-OCRv6 small | quick reading, similarity | onnxruntime, inside the app | included in the image |
 
-These are the initial choices. `OCR_MODELS`, `LAYOUT_MODELS` and `DESCRIPTION_MODELS` replace them.
+The lists below replace them.
 
 ### Choosing the models
 
-There are three choices, each with its own variable:
+There are five choices for each document, each with its own variable:
 
 | Variable | Job of the models | Entries |
 |---|---|---|
 | `LAYOUT_MODELS` | find the boxes | short names of the [layout models](#layout-models) |
-| `OCR_MODELS` | read them | short names or references for Docker Model Runner |
-| `DESCRIPTION_MODELS` | describe pictures, stamps and signatures | references for Docker Model Runner |
+| `OCR_MODELS` | read them | short names or references |
+| `DESCRIPTION_MODELS` | describe pictures, stamps and signatures | short names, `qwen3-vl-2b` and `qwen3-vl-4b`, or references |
+| `DECISION_MODELS` | look for the [caption](#captions) of each picture | short names, `jev-vision` and `qwen3-vl-2b`, or references |
+| `SIMILARITY_MODELS` | [check the words](#checking-the-words-too) of the result | short names or references |
 
 They follow the same rules:
 
 - The entries are separated by commas, in the order in which the interface shows them. **The first one is selected at start.**
 - Without a value all the models of `.env.example` are there, starting from those tested the most.
-- **With a single entry the choice disappears from the interface**, which has one line less. If the only entry is in `OCR_MODELS`, the last step disappears too, because there is nothing to compare with.
+- **With a single entry the choice disappears from the interface**, which has one line less. If the only entry is in `OCR_MODELS`, the last step disappears too, because there is nothing to compare with. The model of the captions is shown only with the descriptions on, because it has no other use.
+- A reference is the name of a model in Docker Hub (`ai/...`) or Hugging Face (`hf.co/...`). All of them but the layout models can have the [server that runs them](#where-the-models-run) in front.
+- An entry that cannot be used is left out, and the interface says why.
 - Nothing has to be rebuilt: `docker compose up -d` is enough.
 
-For example, one model for the boxes, two that read and one that describes:
+For example, one model for the boxes, two that read, one that describes, one for the captions and two ways to check the words:
 
 ```bash
 LAYOUT_MODELS=pp-doclayoutv4
 OCR_MODELS=paddleocr-vl,pp-structurev3
 DESCRIPTION_MODELS=ai/qwen3-vl:2B-UD-Q4_K_XL
+DECISION_MODELS=hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
+SIMILARITY_MODELS=image,http://jev:8002@minicpm-ocr-jev
 ```
 
 In `OCR_MODELS` each entry is one of these:
 
 - **A short name**: `paddleocr-vl`, `pp-structurev3`, `xiaomi-ocr-0`, `glm-ocr` or `minicpm-ocr`.
 - **The reference of another version of these models**, such as `hf.co/openbmb/MiniCPM-OCR-1.0-gguf:Q4_K_M`. It is recognised by the short name inside the reference and gets the same requests and the same context.
-- **The reference of any other vision model** that Docker Model Runner can run with llama.cpp. DMR gives name and size of a model but not the requests it was trained with, so the app asks with generic ones: plain text, tables in HTML, formulas in LaTeX. A model made for OCR may need its own: add it to `app/bestocr/models.yaml`, where a short name, requests, context and image size are written together, and rebuild the image.
+- **The reference of any other vision model** that its server can run. The server gives the name of a model but not the requests it was trained with, so the app asks with generic ones: plain text, tables in HTML, formulas in LaTeX. A model made for OCR may need its own: add it to `app/bestocr/models.yaml`, where a short name, requests, context and image size are written together, and rebuild the image.
 
-A model of `OCR_MODELS` or `DESCRIPTION_MODELS` that has not been downloaded yet is marked in the interface, with a button to download it through DMR. PP-StructureV3 does not run in DMR, so it has only its short name.
+In `SIMILARITY_MODELS` each entry is `image`, `pp-ocrv6`, `minicpm-ocr-jev`, `jev-vision`, the reference of another version of the last two, or the reference of any other decision model. `minicpm-ocr-jev` can only do this job: in the other lists it is left out.
 
-Layout models do not run in DMR either: the app downloads the chosen one by itself the first time it is used, and checks that the file is the expected one. A name it does not know is ignored, with a line in `docker compose logs app`.
+A model that has not been downloaded yet is marked in the interface, with a button to download it.
+
+Layout models run inside the app, which downloads the chosen one by itself the first time it is used, and checks that the file is the expected one.
 
 The `models` section of Docker Compose is not used, because there every model has to be written by hand in the file: a list in a variable cannot fill it.
+
+### Where the models run
+
+In `OCR_MODELS`, `DESCRIPTION_MODELS`, `DECISION_MODELS` and `SIMILARITY_MODELS` an entry can tell the server of the model, as `address@model`:
+
+```bash
+# Jev-Vision on Docker Model Runner, Qwen3-VL in the container "jev"
+DECISION_MODELS=hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M,http://jev:8002@ai/qwen3-vl:2B-UD-Q4_K_XL
+# PaddleOCR-VL on another computer with a graphics card, and here too
+OCR_MODELS=https://gpu.example.com:5000@paddleocr-vl,paddleocr-vl
+```
+
+Without an address a model runs on Docker Model Runner of this computer, except the two that it cannot run: `pp-structurev3`, on `http://structure:8001`, and `minicpm-ocr-jev`, on `http://jev:8002`. If the same model is on two servers, the interface adds the address to the name of the second one.
+
+The app recognises the kind of server by itself:
+
+| Server | Download from the interface | Context |
+|---|---|---|
+| Docker Model Runner, here or on another computer | yes | [set by the app](#model-context-in-dmr) |
+| llama.cpp started without a model, as the container `jev` | yes, from Hugging Face. For the `ai/` models of the lists it takes the same files from there | the one of its command: 8192 tokens for `jev` |
+| Any other with the chat of OpenAI (`/v1/chat/completions`), such as vLLM or llama.cpp started with its model | no: start it with the model you want | the one it was started with: at least 8192 tokens, 16384 for PaddleOCR-VL |
+| The `structure` service, only for `pp-structurev3` | not needed | - |
+
+- **Name of the model**: on a server of the third kind the names are chosen by who starts it. The app looks for the one written in the list, then for a version of the same model: `paddleocr-vl` finds `PaddlePaddle/PaddleOCR-VL-1.8`. A llama.cpp server with its only model answers to any name.
+- **`minicpm-ocr-jev`** needs the endpoint `/v1/systemone`, which llama.cpp has.
+- **A container of `compose.yaml`** is called by the name of its service. A server on this computer but outside Docker is `http://model-runner.docker.internal:PORT`, and it has to listen on the Docker network too.
+- **Privacy**: a server on another computer receives the images of the boxes, or of the whole pages in the content mode. Use `https` if the network is not yours alone. A user name and a password can be written as in any address, `https://user:password@gpu.example.com@paddleocr-vl`: they are not shown in the interface. A key of the kind "Bearer" is not supported yet.
+- **Memory**: the app frees the memory of the servers on this computer. Those elsewhere manage their own, because they may be working for someone else too.
 
 ### Vision and pipeline models
 
@@ -262,15 +299,17 @@ Formulas are located by all of them, and the chosen OCR model transcribes them t
 Before describing an image or a chart, the app looks for its caption among the text boxes:
 
 1. A position rule solves the obvious cases: a box classified as a caption, or a label such as "Figure 1", close and aligned.
-2. In the other cases **Jev-Vision 2B**, a decision model, decides. It sees the figure and the nearby texts, numbered, and says which one is the caption, or none. It takes about 4 seconds per figure on 4 cores.
+2. In the other cases a decision model decides, **Jev-Vision 2B** unless you choose another one in **Modello decisionale** (decision model). It sees the figure and the nearby texts, numbered, and says which one is the caption, or none. It takes about 4 seconds per figure on 4 cores.
 
 If there is a caption, no description is generated. A bare label such as "Figure 1" is not enough. The chosen box and the confidence of the model are shown in the details of the figure.
 
-If Jev-Vision has not been downloaded only the rule is used, and the app says so. Its licence is stated as "mixed-source-research": the authors release it for research and ask users to check the terms before any commercial use. As an alternative set `DECISION_MODEL=ai/qwen3-vl:2B-UD-Q4_K_XL`, slightly less accurate but already downloaded for the descriptions.
+With a result on screen, another decision model looks for the captions again: pictures that turn out to have one lose their description, and the others get it. The answers of each model are kept, so going back is immediate.
+
+If the model has not been downloaded only the rule is used, and the app says so. The licence of Jev-Vision is stated as "mixed-source-research": the authors release it for research and ask users to check the terms before any commercial use. The alternative in the list, Qwen3-VL 2B, is under Apache 2.0 and already downloaded for the descriptions, but less accurate: on a trial page it also took a sentence beside a chart for its caption.
 
 ### Decision models and Docker Model Runner
 
-llama.cpp serves decision models on a dedicated endpoint, `/v1/systemone`. DMR does not forward it: version 1.2.11 answers 404, and the route is not in the code as of 23 December 2026. For this reason the app queries Jev-Vision through the chat endpoint and reads the probability of each answer. MiniCPM-OCR Jev works only with that endpoint, so it runs outside DMR (see [The two JEV models](#the-two-jev-models)).
+llama.cpp serves decision models on a dedicated endpoint, `/v1/systemone`. DMR does not forward it: version 1.2.11 answers 404, and the route is not in the code as of 23 December 2026. For this reason the app queries Jev-Vision through the chat endpoint and reads the probability of each answer. MiniCPM-OCR Jev works only with that endpoint, so it runs outside DMR, in the container `jev` (see [The two JEV models](#the-two-jev-models)).
 
 To follow:
 
@@ -278,6 +317,21 @@ To follow:
 - [ggml-org/llama.cpp #29818](https://github.com/ggml-org/llama.cpp/pull/29818): the PR that brought the endpoint to llama.cpp, merged on 2 October 2026.
 
 To check whether it has arrived after a DMR update: `curl -i -X POST http://localhost:12434/engines/llama.cpp/v1/systemone`. As long as it answers 404, it is not there.
+
+## Descriptions when you want them
+
+The document does not have to be read again to add or remove descriptions. With a result on screen, in both modes:
+
+- **Descrivi gli elementi grafici**, in the settings or in the right click on the page, works at once. Switched on, it describes the pictures that need it, following the rules above. Switched off, it takes off the descriptions it has added.
+- **Right click on a picture** has **Genera la descrizione** (describe) and **Togli la descrizione** (take off), for that picture only. To do it for several, add them to the selection with Ctrl + click (⌘ on a Mac) or from the menu, then right click on one of them. The box can be clicked on the original or on the result.
+- What you ask for in this way does not depend on the option: a picture is described even if it has a caption of its own, and the description stays when the option is switched off. A picture whose description you took off stays without it until the option is switched off and on again.
+- **Modello delle descrizioni** (model of the descriptions): with the option on, choosing another one has them all written again.
+
+Every description written is kept with the document, even when it is not shown, so putting it back is immediate and choosing the first model again costs nothing. The other versions of the comparison always follow. Downloads hold what is on screen at that moment, and the fidelity does not change, because the check leaves the descriptions out.
+
+While the descriptions are being written you can ask for others or take some off: those asked for one by one go first. After a stop, or if a model fails, the notice above the document has a button for the missing ones.
+
+The API has the same two operations: `PUT /api/runs/{id}/descriptions` with `{"descriptions": true}` and, if they change, `descriptor` and `decider`, and `POST /api/runs/{id}/pictures` with `{"ids": ["p1b5"], "describe": true}`.
 
 ## Model context in DMR
 
@@ -290,11 +344,11 @@ DMR gives each model a context of 4096 tokens, too few for tables and dense page
 | GLM-OCR | 8192 | our choice |
 | Xiaomi-OCR-0 | 8192 | our choice: enough for the largest image of a page and 6000 tokens of text. The guide uses 16384 with vLLM |
 | Qwen3-VL 2B | 8192 | our choice |
-| Jev-Vision 2B | 8192 | our choice |
+| Jev-Vision 2B, and the other decision models | 8192 | our choice |
 
 To change it, edit `context` in `app/bestocr/models.yaml` and rebuild the image. A larger context uses more RAM.
 
-DMR would also keep every model in memory for five minutes after its last answer. At each run the app frees those it does not need, with `POST /engines/unload`: only the model that reads the text and the one that describes the pictures stay. llama.cpp would also keep the images and answers already done, up to 8 GB for each model, in case they are asked again. Here every image is new, so the app sets `--cache-ram 0`.
+DMR would also keep every model in memory for five minutes after its last answer. At each run the app frees those it does not need, with `POST /engines/unload`: only the model that reads the text and the one about to work, such as the one that describes the pictures, stay. llama.cpp would also keep the images and answers already done, up to 8 GB for each model, in case they are asked again. Here every image is new, so the app sets `--cache-ram 0`.
 
 To set it by hand, for example when using the model outside the app:
 
@@ -322,7 +376,7 @@ The **Verifica** step shows these pieces, cut out and numbered on the original, 
 - **Similar layout**: how much the ink falls in the same areas of the sheet, with a tolerance of about 2.5 mm on an A4.
 - **CER and WER**: percentage of wrong characters (*Character Error Rate*) and words (*Word Error Rate*). They are the real error, computed only if you paste the correct text.
 
-Apart from added words, a box is reported when it has lost about 15-20% of its text (25% if it has up to three lines), 35% of a table, or 60% of a formula or picture, and when it has about 35% more text. Smaller losses, such as a few words in a paragraph or one row of a large table, are not seen. The comparison does not say whether the words are right: for that see `ocr` below.
+Apart from added words, a box is reported when it has lost about 15-20% of its text (25% if it has up to three lines), 35% of a table, or 60% of a formula or picture, and when it has about 35% more text. Smaller losses, such as a few words in a paragraph or one row of a large table, are not seen. The comparison does not say whether the words are right: for that see [Checking the words too](#checking-the-words-too).
 
 ### Words added by a model
 
@@ -339,23 +393,23 @@ Measured on 402 texts and 16 tables read by the five models, all synthetic pages
 
 ### Checking the words too
 
-`SIMILARITY_METHOD` adds a second check to the comparison described above:
+**Modello di similarità** (similarity model), in the settings, adds a second check to the comparison described above. It is chosen for each document. With a result on screen, another choice only does the check again, and the opinions already given by a model are kept:
 
-- `image` (default): no other check.
-- `ocr`: PP-OCRv6 also reads both images, and the two readings are compared character by character. It finds misread words. If the reader misreads the original it can report a difference that does not exist, and if the model and the reader make the same mistake the difference is not seen: this is more likely with PP-StructureV3, which belongs to the same family.
-- `jev`: a decision model (JEV) looks at each box in the original and in the result and says whether they hold the same text. The interface shows one more metric and, in the **Verifica** step, the list of boxes to check. It says whether a box differs, not where, so it is a second opinion and not a replacement.
+- **Solo immagini**, `image` (default): no other check.
+- **PP-OCRv6**, `pp-ocrv6`: it reads both images, and the two readings are compared character by character. It finds misread words. If the reader misreads the original it can report a difference that does not exist, and if the model and the reader make the same mistake the difference is not seen: this is more likely with PP-StructureV3, which belongs to the same family.
+- **MiniCPM-OCR Jev**, `minicpm-ocr-jev`, and **Jev-Vision 2B**, `jev-vision`: a decision model (JEV) looks at each box in the original and in the result and says whether they hold the same text. The interface shows one more metric and, in the **Verifica** step, the list of boxes to check. It says whether a box differs, not where, so it is a second opinion and not a replacement.
 
-`ocr` found all the 36 boxes altered on purpose out of 54, in Italian and Polish, in about 4 seconds per page. The JEV models take some seconds per box. Asking them about a whole page at once does not work: at that scale letters are too small.
+PP-OCRv6 found all the 36 boxes altered on purpose out of 54, in Italian and Polish, in about 4 seconds per page. The JEV models take some seconds per box. Asking them about a whole page at once does not work: at that scale letters are too small.
 
 ### The two JEV models
 
 | | Jev-Vision 2B | MiniCPM-OCR Jev |
 |---|---|---|
 | Made for | any question with a list of answers | one question: is this the right transcription? |
-| Used here for | captions, and `SIMILARITY_METHOD=jev` | `SIMILARITY_METHOD=jev` only: it cannot find captions |
+| Used here for | captions and similarity | similarity only: it cannot find captions |
 | What it sees | the original and the rebuilt box, as one image | the original, the text and the rebuilt box |
 | Formulas | not asked | yes |
-| Runs in | Docker Model Runner | a container of its own, about 3.4 GB of RAM |
+| Runs in | Docker Model Runner | a container of its own, about 3 GB of RAM while it works |
 | Licence | "mixed-source-research" | Apache 2.0 |
 | Languages declared | English | English and Chinese |
 | Alterations found | 34 of 42 | **41 of 42** |
@@ -368,15 +422,9 @@ Measured on 402 texts and 16 tables read by the five models, all synthetic pages
 
 Both saw the same 56 pairs: 14 boxes of synthetic pages (11 texts in Italian, one in Polish, a table and a formula), each right and altered in three ways. The probability below which a box is reported is 0.4 for Jev-Vision and 0.8 for MiniCPM-OCR Jev. The second was chosen on these same pairs: at 0.5 it finds 39 of 42, still without mistakes. On a three-page document read correctly it reported none of the 60 boxes, in about 5 minutes. It is a small trial, so results on real documents may differ. The alteration it missed is an *i* turned into a *j* under the sum of a formula.
 
-To use MiniCPM-OCR Jev, write in `.env`:
+The `jev` container of MiniCPM-OCR Jev starts empty and takes less than 100 MB of RAM. The model is downloaded when you ask for it with the button in the settings (1.95 GB) and is kept in the `jev` volume. The first question loads it, and at the end of the check it leaves the memory. To use the larger version of the same model, not tried here, write `http://jev:8002@openbmb/MiniCPM-OCR-Jev-gguf:Q8_0` in `SIMILARITY_MODELS`. The same container runs any other model written with its address, one at a time.
 
-```bash
-SIMILARITY_METHOD=jev
-COMPOSE_PROFILES=jev
-SIMILARITY_MODEL=openbmb/MiniCPM-OCR-Jev-gguf:Q4_K_M
-```
-
-then run `docker compose up -d`. The container downloads the model at the first start (1.9 GB) and keeps it in the `jev` volume. Until it is ready the check is skipped, and the app says so. `Q8_0` instead of `Q4_K_M` is the larger version of the same model, not tried here.
+In the API the check is `POST /api/runs/{id}/verify` with `{"similarity": "minicpm-ocr-jev"}`.
 
 ## Other metrics
 
@@ -390,7 +438,7 @@ The first use of a model includes loading it into memory: to compare times, repe
 
 ## Settings
 
-Copy `.env.example` to `.env`, change only what you need, then run `docker compose up -d`:
+Copy `.env.example` to `.env`, change what you need, then run `docker compose up -d`. The variables in the file are active and hold the default values, so the copy works as it is:
 
 | Variable | Default | Use |
 |---|---|---|
@@ -400,13 +448,11 @@ Copy `.env.example` to `.env`, change only what you need, then run `docker compo
 | `LAYOUT_MODELS` | all the [layout models](#layout-models) | models that can find the boxes, separated by commas (see [Choosing the models](#choosing-the-models)) |
 | `OCR_MODELS` | the five of the table above | models that can read the text, separated by commas |
 | `DESCRIPTION_MODELS` | Qwen3-VL 2B, Qwen3-VL 4B | models that can write the descriptions, separated by commas |
-| `DECISION_MODEL` | Jev-Vision 2B | another model to recognise captions |
-| `SIMILARITY_METHOD` | `image` | `ocr` or `jev` add a check on the words to the verification |
-| `SIMILARITY_MODEL` | empty: `DECISION_MODEL` | MiniCPM-OCR Jev for `jev`, together with `COMPOSE_PROFILES` |
-| `COMPOSE_PROFILES` | empty | `jev` starts the container of MiniCPM-OCR Jev |
-| `SIMILARITY_URL` | `http://jev:8002` | address of its llama.cpp server |
-| `DMR_URL` | port 12434 of the host | address of Model Runner |
+| `DECISION_MODELS` | Jev-Vision 2B, Qwen3-VL 2B | models that can look for the captions, separated by commas |
+| `SIMILARITY_MODELS` | `image`, `pp-ocrv6`, `minicpm-ocr-jev`, `jev-vision` | ways to check the words, separated by commas |
 | `FORMULA_MODEL` | `PP-FormulaNet_plus-S` | formula model of PP-StructureV3 |
+
+The server of a model is written in front of it, in the same lists: see [Where the models run](#where-the-models-run).
 
 A variable with the same name already set in the shell wins over the `.env` file.
 
@@ -420,7 +466,7 @@ The initial value is 150. Higher DPI help with small print. Scans are never enla
 
 ### Document language
 
-It is chosen in the interface for each document: Italian (default) or Polish. It is passed to PP-StructureV3 and written in the DOCX, so that the spell checker uses the right language. DMR models recognise the language by themselves and have no such setting. For Italian and Polish PP-StructureV3 uses the same model for the Latin alphabet, so the reading does not change. Descriptions are always in Italian.
+It is chosen in the interface for each document: Italian (default) or Polish. It is passed to PP-StructureV3 and written in the DOCX, so that the spell checker uses the right language. The vision models recognise the language by themselves and have no such setting. For Italian and Polish PP-StructureV3 uses the same model for the Latin alphabet, so the reading does not change. Descriptions are always in Italian.
 
 ## Known limits
 
@@ -435,7 +481,7 @@ It is chosen in the interface for each document: Italian (default) or Polish. It
 
 - **Model Runner not connected**: check `curl http://localhost:12434/models`. If it answers there but not from the app, a firewall blocks the traffic from the Docker network to port 12434 of the host.
 - **PP-StructureV3 not reachable**: `docker compose logs structure`.
-- **MiniCPM-OCR Jev not reachable**: `docker compose logs jev`. At the first start it downloads the model.
+- **A server that does not answer**: its address is in the notice. If it is a container, `docker compose up -d` and `docker compose logs` with its name, such as `jev`. If it is another computer, try `curl https://gpu.example.com:5000/v1/models` from this one. When it answers again, come back to the window of the app: there is no need to reload the page.
 - **Delete the documents and models of the app**: `docker compose down -v`.
 
 ## Tests

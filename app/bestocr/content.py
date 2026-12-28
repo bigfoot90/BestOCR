@@ -74,14 +74,18 @@ def chart(answer, numbers=()):
     return textfmt.table_md(t) + (f"\n\n{text('document.chart_estimated')}" if guessed else "")
 
 
-def compose(page):
+def _quote(figure):
+    said = figure["description"] or (f"*{text('document.description_pending')}*" if figure.get("desc_pending") else "")
+    return "\n".join(f"> {l}".rstrip() for l in said.split("\n")) if said else ""
+
+
+def compose(page, quote=_quote):
     """Markdown of a page with the descriptions, each one as a quote after the caption of its picture or where the picture is."""
     parts = [p for p in re.split(r"\n{2,}", page["markdown"]) if p.strip()]
     keys, added = [bare(p) for p in parts], {}
     for f in sorted(page.get("figures", []), key=lambda f: f["bbox"][1]):
-        said = f["description"] or (f"*{text('document.description_pending')}*" if f.get("desc_pending") else "")
-        if said:
-            added.setdefault(_place(f, page, parts, keys), []).append("\n".join(f"> {l}".rstrip() for l in said.split("\n")))
+        if said := quote(f):
+            added.setdefault(_place(f, page, parts, keys), []).append(said)
     out = added.get(-1, [])
     for i, p in enumerate(parts):
         out += [p, *added.get(i, [])]
@@ -136,7 +140,7 @@ def check(page):
 # ---- HTML ----
 def page_html(page):
     """The Markdown of a page as HTML. Nothing written by a model is taken as HTML, except the cells of the tables, which are written again."""
-    kept = []
+    kept, clean = [], lambda s: re.sub("[\ue000\ue001]", "", s)
 
     def keep(code):
         kept.append(code)
@@ -146,11 +150,14 @@ def page_html(page):
         t = textfmt.parse_table(m[0])
         return f"\n\n{keep(textfmt.table_html(t))}\n\n" if t else m[0]
 
-    s = TABLE.sub(table, re.sub("[\ue000\ue001]", "", compose(page)))
+    def quote(f):
+        if f["description"]:
+            return keep(f'<blockquote data-id="{html.escape(f["id"])}">{HTML.render(clean(f["description"]))}</blockquote>')
+        return keep(f'<p class="description pending" data-id="{html.escape(f["id"])}"><i class="spinner"></i>{html.escape(text("document.description_pending"))}</p>') if f.get("desc_pending") else ""
+
+    s = TABLE.sub(table, compose({**page, "markdown": clean(page["markdown"])}, quote))
     s = DISPLAY.sub(lambda m: f"""\n\n{keep(f'<div class="tex display">{html.escape((m[1] or m[2]).strip())}</div>')}\n\n""", s)
     s = DOLLARS.sub(lambda m: keep(f'<span class="tex">{html.escape(m[1])}</span>'), s)
     put = lambda m: kept[int(m[1])]
     out = re.sub(r"\ue000(\d+)\ue001", put, re.sub(r"<p>\ue000(\d+)\ue001</p>", put, HTML.render(s)))
-    waiting = html.escape(text("document.description_pending"))
-    out = out.replace(f"<blockquote>\n<p><em>{waiting}</em></p>\n</blockquote>", f'<p class="description pending"><i class="spinner"></i>{waiting}</p>')
     return f'<div class="written">{out or html.escape(text("document.empty_page"))}</div>'

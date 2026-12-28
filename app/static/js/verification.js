@@ -1,6 +1,6 @@
 /* Fourth step: what is missing or in excess in the rebuilt page, compared with the original. */
 import {num, pct, t} from "./i18n.js";
-import {S, active, groupHidden, groupName, runURL, swatch, typeName} from "./state.js";
+import {S, active, doubted, groupHidden, groupName, runURL, swatch, typeName} from "./state.js";
 import {$, el, postJSON} from "./ui.js";
 
 const table = (heads, rows) => el("table", {}, el("tr", {}, ...heads.map((h) => el("th", {scope: "col"}, h))), ...rows.map((r) => el("tr", {}, ...r.map((v) => el("td", {}, v)))));
@@ -10,7 +10,7 @@ let errorRate = null; // {run, box}: the text pasted by the user outlives a new 
 export function drawVerification(actions) {
   const {guard, recheck, toggleGroup, redraw} = actions, box = $("pane-verify"), {run} = S, done = run.status === "done";
   const hidden = new Set(run.hidden || []), present = [...new Set(run.pages.flatMap((x) => x.blocks.map((b) => b.type)))];
-  const wanted = present.filter((k) => S.hidden.has(k)), known = run.pages.every((p) => p.compare), changed = !known || present.some((k) => hidden.has(k) !== S.hidden.has(k));
+  const wanted = present.filter((k) => S.hidden.has(k)), known = run.pages.every((p) => p.compare && p.compare.check === run.options.similarity), changed = !known || present.some((k) => hidden.has(k) !== S.hidden.has(k));
   const overlay = el("input", {type: "checkbox", checked: S.overlay, onchange: () => { S.overlay = overlay.checked; redraw(); }});
   const picks = el("div", {className: "legend"}, el("span", {}, t("verify_boxes")), ...S.conf.groups.filter((g) => g.types.some((k) => present.includes(k))).map((g) =>
     el("button", {ariaPressed: !groupHidden(g), onclick: () => toggleGroup(g)}, swatch(g), groupName(g))));
@@ -21,7 +21,7 @@ export function drawVerification(actions) {
   const list = run.pages.map((p) => {
     const key = [run.id, p.n, JSON.stringify(p.compare), [...hidden], S.overlay, run.status].join();
     if (old.has(key)) return old.get(key);
-    const e = el("section", {}, ...drawPage(p, [...hidden].join("-"), actions));
+    const e = el("section", {}, ...drawPage(p, [...hidden, p.compare?.check].join("-"), actions));
     e.dataset.page = p.n; e.dataset.key = key;
     return e;
   });
@@ -37,9 +37,9 @@ function drawPage(p, version, {fix}) {
   const say = (m) => m.added ? t("extra_words", {type: kind(m.block), words: m.added.join("», «")}) : m.extra ? t(m.with ? "extra_twice" : "extra_part", {type: kind(m.block), other: m.with ? kind(m.with) : "", percent: Math.round((m.extra - 1) * 100)}) :
     !m.block ? t("missing_outside") : m.found < 0.1 ? t("missing_box", {type: kind(m.block)}) : t("missing_part", {type: kind(m.block), percent: Math.round((1 - m.found) * 100)});
   const piece = (m, i) => el("li", {}, view(`missing-${i + 1}`, say(m), el("button", {onclick: () => fix(p.n, m)}, t(m.block ? "fix_box" : "fix_add"))));
-  const low = Object.entries(c.judged || {}).filter(([, v]) => v < S.conf.jev_threshold);
+  const low = doubted(c), judge = {model: c.judge || "JEV"};
   const text = (id) => (p.blocks.find((b) => b.id === id).text || typeName("table")).slice(0, 90);
-  const judged = !c.judged ? [] : low.length ? [table([t("jev_check"), t("jev_text"), t("jev_probability")], low.map(([id, v]) => [kind(id), text(id), pct(v)]))] : [el("p", {}, t("jev_ok"))];
+  const judged = !c.judged ? [] : low.length ? [table([t("jev_check", judge), t("jev_text"), t("jev_probability")], low.map(([id, v]) => [kind(id), text(id), pct(v)]))] : [el("p", {}, t("jev_ok", judge))];
   const read = c.text == null ? [] : [el("p", {}, t("verify_text", {text: pct(c.text)})), c.diffs.length
     ? table([t("box"), t("in_original"), t("in_result")], c.diffs.map((d) => [kind(d.block), d.orig || t("missing"), d.res || t("missing")])) : el("p", {}, t("no_diffs"))];
   return [el("div", {className: "verdict"}, el("strong", {}, pct(c.fidelity)), el("div", {}, el("b", {}, t(c.missing.length ? "verify_pieces" : "verify_complete", {page: p.n, count: c.missing.length})),

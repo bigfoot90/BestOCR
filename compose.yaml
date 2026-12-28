@@ -9,15 +9,12 @@ services:
       # This computer only. For the local network: BIND=0.0.0.0 (the app has no password).
       - "${BIND:-127.0.0.1}:${PORT:-8080}:8000"
     environment:
-      DMR_URL: ${DMR_URL:-http://model-runner.docker.internal:12434}
       THREADS: ${THREADS:-4}
       LAYOUT_MODELS: ${LAYOUT_MODELS:-}
       OCR_MODELS: ${OCR_MODELS:-}
       DESCRIPTION_MODELS: ${DESCRIPTION_MODELS:-}
-      DECISION_MODEL: ${DECISION_MODEL:-}
-      SIMILARITY_METHOD: ${SIMILARITY_METHOD:-image}
-      SIMILARITY_MODEL: ${SIMILARITY_MODEL:-}
-      SIMILARITY_URL: ${SIMILARITY_URL:-http://jev:8002}
+      DECISION_MODELS: ${DECISION_MODELS:-}
+      SIMILARITY_MODELS: ${SIMILARITY_MODELS:-}
     extra_hosts:
       # With Docker Engine on Linux, DMR listens on port 12434 of the host.
       - "model-runner.docker.internal:host-gateway"
@@ -34,15 +31,18 @@ services:
     volumes:
       - paddlex:/home/bestocr/.paddlex
 
-  # Started only with COMPOSE_PROFILES=jev: MiniCPM-OCR Jev for the check of the words. Docker Model Runner cannot serve it, because it
-  # does not forward /v1/systemone, but its image contains a llama.cpp that has it. The model is downloaded at the first start.
+  # A llama.cpp server, for MiniCPM-OCR Jev and for the models written as http://jev:8002@model. Docker Model Runner cannot serve the
+  # first one, because it does not forward /v1/systemone, but its image contains a llama.cpp that has it. Without a model in the command
+  # it starts empty, in about 10 MB: the app has a model downloaded when you ask for it, the first question loads it, one at a time, and
+  # it leaves the memory when it is not used.
   jev:
-    profiles: [jev]
     image: docker/model-runner:v1.2.11
     restart: unless-stopped
     user: root
     entrypoint: ["/app/llama-server"]
-    command: ["-hf", "${SIMILARITY_MODEL:-openbmb/MiniCPM-OCR-Jev-gguf:Q4_K_M}", "--ctx-size", "8192", "--parallel", "1", "--threads", "${THREADS:-4}", "--host", "0.0.0.0", "--port", "8002"]
+    command: ["--models-max", "1", "--sleep-idle-seconds", "60", "--cache-ram", "0", "--ctx-size", "8192", "--parallel", "1", "--threads", "${THREADS:-4}", "--host", "0.0.0.0", "--port", "8002"]
+    healthcheck:  # the one of the image looks for Docker Model Runner
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8002/health"]
     environment:
       LLAMA_CACHE: /cache
       HF_HOME: /cache

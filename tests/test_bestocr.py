@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import types
 import zipfile
@@ -17,9 +18,8 @@ import numpy as np
 import pytest
 
 os.environ["DATA"] = tempfile.mkdtemp()
-os.environ["DMR_URL"] = "http://127.0.0.1:9"
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
-from bestocr import additions, boxes, compare, config, content, dmr, engine, export, formatting, imaging, layout, missing, pages, recon, render, textfmt as T  # noqa: E402
+from bestocr import additions, boxes, compare, config, content, engine, export, formatting, imaging, layout, llm, missing, pages, recon, render, servers, textfmt as T  # noqa: E402
 
 SAMPLE = Path(__file__).parent / "samples"
 
@@ -56,14 +56,14 @@ def test_formula_digits_joined():
 
 
 def test_looping():
-    assert dmr.looping("inizio " + "abc " * 100)
-    assert not dmr.looping(" ".join(str(i) for i in range(300)))
+    assert llm.looping("inizio " + "abc " * 100)
+    assert not llm.looping(" ".join(str(i) for i in range(300)))
 
 
 @pytest.mark.parametrize("piece, times, loop", [("abc ", 500, True), ("Una frase che si ripete sempre uguale, fino alla fine della risposta. ", 40, True), ("<ecel>", 80, False), ("." * 60, 3, False),
                                                 ("<fcel>0,00", 60, False)])
 def test_looping_pages(piece, times, loop):
-    assert dmr.endless("Un modulo da compilare. " + piece * times) == loop
+    assert llm.endless("Un modulo da compilare. " + piece * times) == loop
 
 
 def test_f1():
@@ -73,7 +73,7 @@ def test_f1():
 
 
 def test_model_names():
-    assert dmr._norm("huggingface.co/PaddlePaddle/X-GGUF:latest") == dmr._norm("hf.co/PaddlePaddle/X-GGUF")
+    assert servers._tagged("huggingface.co/PaddlePaddle/X-GGUF:latest") == servers._tagged("hf.co/PaddlePaddle/X-GGUF")
 
 
 def B(i, kind, box, text="", **k):
@@ -228,18 +228,17 @@ def _page(tmp_path, word):
     return {"n": 1, "w": 1000, "h": 1400, "dpi": 120, "blocks": blocks, "columns": []}
 
 
-def test_comparison_with_original(tmp_path, monkeypatch):
-    monkeypatch.setattr(compare.config, "SIMILARITY", "ocr")
-    ok = compare.compare_page(_page(tmp_path, "125"), tmp_path)
+def test_comparison_with_original(tmp_path):
+    ocr = config.similarities()["pp-ocrv6"]
+    ok = compare.compare_page(_page(tmp_path, "125"), tmp_path, check=ocr)
     assert ok["text"] == 1 and ok["diffs"] == [] and ok["layout"] > 0.8  # descriptions do not count
     assert (tmp_path / "compare-1-overlay.jpg").exists()
-    ko = compare.compare_page(_page(tmp_path, "725"), tmp_path, ("image",))
+    ko = compare.compare_page(_page(tmp_path, "725"), tmp_path, ("image",), ocr)
     assert ko["text"] < 1 and [(d["orig"], d["res"]) for d in ko["diffs"]] == [("125", "725")]
-    assert compare.compare_page(_page(tmp_path, "125"), tmp_path, ("image", "text")) is None
+    assert compare.compare_page(_page(tmp_path, "125"), tmp_path, ("image", "text"), ocr) is None
 
 
 def test_missing_pieces_are_found_without_reading(tmp_path, monkeypatch):
-    monkeypatch.setattr(compare.config, "SIMILARITY", "image")
     monkeypatch.setattr(compare.layout, "ocr_lines", lambda img: pytest.fail("nothing must be read again"))
     page = _page(tmp_path, "125")
     out = compare.compare_page(page, tmp_path)
@@ -282,10 +281,10 @@ def test_cer_wer():
 def test_context(monkeypatch, codes, calls, warn):
     import httpx
     sent = []
-    monkeypatch.setattr(dmr.time, "sleep", lambda s: None)
-    monkeypatch.setattr(dmr.httpx, "post", lambda u, json, **k: sent.append(json) or httpx.Response(codes[len(sent) - 1]))
+    monkeypatch.setattr(servers.time, "sleep", lambda s: None)
+    monkeypatch.setattr(servers.httpx, "request", lambda method, u, json, **k: sent.append(json) or httpx.Response(codes[len(sent) - 1]))
     spec = engine.config.MODELS["paddleocr-vl"]
-    note = dmr.configure(spec, tries=2)
+    note = servers.prepare(spec, tries=2)
     assert len(sent) == calls and sent[0]["context-size"] == 16384 and bool(note) == warn
 
 
@@ -325,12 +324,12 @@ def test_caption_choice(monkeypatch):
     bl = [f, body, side, other]
     assert [b["id"] for b in captions.candidates(f, bl, page, {"o"})] == ["s"]  # no paragraphs, no captions of other figures
     sent = []
-    monkeypatch.setattr(dmr, "choose", lambda spec, img, system, prompt, letters: sent.append((prompt, letters)) or {"A": 0.2, "B": 0.7, "C": 0.1})
+    monkeypatch.setattr(llm, "choose", lambda spec, img, system, prompt, letters: sent.append((prompt, letters)) or {"A": 0.2, "B": 0.7, "C": 0.1})
     img = np.full((1400, 1000, 3), 255, np.uint8)
     cap, p = captions.find({}, img, f, bl, page)
     assert cap["id"] == "s" and p == 0.7 and sent[0][1] == "ABC" and "to the left" in sent[0][0]
     assert (img == 255).all()  # boxes are drawn on a copy
-    monkeypatch.setattr(dmr, "choose", lambda *a: {"C": 1.0})
+    monkeypatch.setattr(llm, "choose", lambda *a: {"C": 1.0})
     assert captions.find({}, img, f, bl, page) == (None, 1.0)
 
 
@@ -338,13 +337,13 @@ def test_letter_probabilities(monkeypatch):
     import httpx
     top = lambda *t: {"top_logprobs": [{"token": k, "logprob": np.log(v)} for k, v in t]}
     body = {"choices": [{"logprobs": {"content": [top(("\n", 0.9)), top(("A", 0.3), (" A", 0.3), ("B", 0.2), ("Z", 0.1))]}}]}
-    monkeypatch.setattr(dmr.httpx, "post", lambda u, **k: httpx.Response(200, json=body))
+    monkeypatch.setattr(servers.httpx, "request", lambda *a, **k: httpx.Response(200, json=body))
     spec = engine.config.DECIDER
-    p = dmr.choose(spec, np.zeros((400, 400, 3), np.uint8), "s", "q", "AB")
+    p = llm.choose(spec, np.zeros((400, 400, 3), np.uint8), "s", "q", "AB")
     assert round(p["A"], 2) == 0.75 and set(p) == {"A", "B"}
-    monkeypatch.setattr(dmr.httpx, "post", lambda u, **k: httpx.Response(200, json={"choices": []}))
-    with pytest.raises(dmr.ModelError):
-        dmr.choose(spec, np.zeros((400, 400, 3), np.uint8), "s", "q", "AB")
+    monkeypatch.setattr(servers.httpx, "request", lambda *a, **k: httpx.Response(200, json={"choices": []}))
+    with pytest.raises(servers.ModelError):
+        llm.choose(spec, np.zeros((400, 400, 3), np.uint8), "s", "q", "AB")
 
 
 @pytest.mark.parametrize("ready", [True, False])
@@ -352,13 +351,14 @@ def test_caption_from_model_or_position(monkeypatch, tmp_path, ready):
     import cv2
     from bestocr import captions
     cv2.imwrite(str(tmp_path / "p.png"), np.full((1400, 1000, 3), 255, np.uint8))
-    monkeypatch.setattr(dmr, "available", lambda: set())
-    monkeypatch.setattr(dmr, "has", lambda *a: ready)
-    monkeypatch.setattr(dmr, "configure", lambda *a: None)
+    monkeypatch.setattr(servers, "ready", lambda spec: ready)
+    monkeypatch.setattr(servers, "prepare", lambda spec: None)
     bl = [B("a", "image", [100, 100, 500, 400]), B("c", "caption", [200, 410, 400, 430], "Figura 1. La sede centrale"),
           B("b", "image", [500, 700, 900, 900]), B("s", "text", [300, 720, 480, 780], "Il ponte dopo il restauro")]
     monkeypatch.setattr(captions, "find", lambda spec, img, fig, *a: (bl[3], 0.9))
-    r = {"pages": [{"n": 1, "w": 1000, "h": 1400, "blocks": bl}], "warnings": []}
+    r = {"model": "glm-ocr", "options": {"descriptions": True}, "pages": [{"n": 1, "w": 1000, "h": 1400, "blocks": bl}], "warnings": []}
+    engine._own_captions(r["pages"][0])
+    engine._plan(r)
     engine._find_captions(r, [tmp_path / "p.png"], lambda *a: None, 0)
     assert bl[0]["caption"] == "c" and "caption_conf" not in bl[0]
     assert bl[2].get("caption") == ("s" if ready else None) and bool(r["warnings"]) != ready
@@ -368,13 +368,14 @@ def test_descriptions_only_without_caption(monkeypatch, tmp_path):
     import cv2
     cv2.imwrite(str(tmp_path / "p.png"), np.full((1400, 1000, 3), 255, np.uint8))
     asked = []
-    monkeypatch.setattr(dmr, "available", lambda: set())
-    monkeypatch.setattr(dmr, "has", lambda *a: True)
-    monkeypatch.setattr(dmr, "configure", lambda *a: None)
-    monkeypatch.setattr(dmr, "chat", lambda *a, **k: asked.append(1) or {"text": "TYPE: image\nDESCRIPTION: Una sede.", "secs": 1, "truncated": False})
+    monkeypatch.setattr(servers, "look", lambda url: servers.Server("dmr", {}))
+    monkeypatch.setattr(servers, "find", lambda spec, seen: spec["model"])
+    monkeypatch.setattr(servers, "prepare", lambda spec: None)
+    monkeypatch.setattr(llm, "chat", lambda *a, **k: asked.append(1) or {"text": "TYPE: image\nDESCRIPTION: Una sede.", "secs": 1, "truncated": False})
     bl = [B("a", "image", [100, 100, 500, 400]), B("c", "caption", [200, 410, 400, 430], "Figura 1. La sede centrale"), B("b", "image", [100, 700, 500, 900])]
-    r = {"id": "r", "doc": "d", "model": "glm-ocr", "boxes": "x", "options": {}, "pages": [{"n": 1, "w": 1000, "h": 1400, "blocks": bl}], "warnings": []}
+    r = {"id": "r", "doc": "d", "model": "glm-ocr", "boxes": "x", "options": {"descriptions": True}, "pages": [{"n": 1, "w": 1000, "h": 1400, "blocks": bl}], "warnings": []}
     monkeypatch.setattr(engine, "save", lambda run: None)
+    engine._plan(r)
     engine._describe_all(r, [tmp_path / "p.png"], {}, lambda *a: None, lambda: False)
     assert len(asked) == 1 and bl[0]["description"] == "" and bl[0]["desc_note"]["key"] == "has_caption" and bl[2]["description"] == "Una sede."
 
@@ -396,7 +397,7 @@ def test_only_unread_formulas_are_described(monkeypatch):
     for text, extra, read in (("$$C=\\frac{F}{12}$$", {}, True), ("\\left\\{ x \\right.", {}, True), ("a \\leftarrow b", {}, True),
                               ("\\frac{a", {}, False), ("\\begin{array}{l} x", {}, False), ("", {}, False),
                               ("x+x", {"loop": True}, False), ("x+x", {"truncated": True}, False)):
-        monkeypatch.setattr(dmr, "chat", lambda *a, **k: {**answer, "text": text, **extra})
+        monkeypatch.setattr(llm, "chat", lambda *a, **k: {**answer, "text": text, **extra})
         b = B("a", "formula", [0, 0, 9, 9])
         engine._recognize(spec, np.zeros((20, 20, 3), "uint8"), b, None)
         why = engine._no_description({"blocks": [b]}, b)
@@ -444,7 +445,7 @@ def test_description_answers():
 
 def test_an_image_that_is_a_stamp_is_described_as_a_stamp(monkeypatch):
     answers = ["TYPE: stamp\nDESCRIPTION: COPIA CONFORME", "Timbro rosso ovale con la scritta COPIA CONFORME"]
-    monkeypatch.setattr(dmr, "chat", lambda *a, **k: {"text": answers.pop(0), "secs": 1, "truncated": False})
+    monkeypatch.setattr(llm, "chat", lambda *a, **k: {"text": answers.pop(0), "secs": 1, "truncated": False})
     assert engine._describe({}, None, B("a", "image", [0, 0, 9, 9]), None) == ("Timbro rosso ovale con la scritta COPIA CONFORME.", 2, "stamp")
 
 
@@ -453,14 +454,15 @@ def test_no_loader_for_captions_on_the_sheet(monkeypatch, tmp_path):
     import cv2
     cv2.imwrite(str(tmp_path / "p.png"), np.full((1400, 1000, 3), 255, np.uint8))
     bl = [B("a", "image", [100, 100, 500, 400]), B("c", "caption", [200, 410, 400, 430], "Figura 1. La sede centrale"), B("b", "image", [100, 700, 500, 900])]
-    r = {"id": "r", "doc": "d", "model": "glm-ocr", "options": {}, "pages": [{"n": 1, "w": 1000, "h": 1400, "dpi": 120, "columns": [], "blocks": bl}], "warnings": []}
+    r = {"id": "r", "doc": "d", "model": "glm-ocr", "options": {"descriptions": True}, "pages": [{"n": 1, "w": 1000, "h": 1400, "dpi": 120, "columns": [], "blocks": bl}], "warnings": []}
     loaders = []
-    monkeypatch.setattr(dmr, "available", lambda: set())
-    monkeypatch.setattr(dmr, "has", lambda *a: True)
-    monkeypatch.setattr(dmr, "configure", lambda *a: None)
-    monkeypatch.setattr(dmr, "chat", lambda *a, **k: loaders.append([b["id"] for b in bl if b.get("desc_pending")])
+    monkeypatch.setattr(servers, "look", lambda url: servers.Server("dmr", {}))
+    monkeypatch.setattr(servers, "find", lambda spec, seen: spec["model"])
+    monkeypatch.setattr(servers, "prepare", lambda spec: None)
+    monkeypatch.setattr(llm, "chat", lambda *a, **k: loaders.append([b["id"] for b in bl if b.get("desc_pending")])
                         or {"text": "TYPE: image\nDESCRIPTION: Una sede.", "secs": 1, "truncated": False})
     monkeypatch.setattr(engine, "save", lambda run: None)
+    engine._plan(r)
     engine._describe_all(r, [tmp_path / "p.png"], {}, lambda *a: None, lambda: False)
     assert loaders == [["b"]] and render.page_html(r["pages"][0], "/x/").count("spinner") == 0
 
@@ -475,7 +477,7 @@ def _finished(job):
 
 @pytest.fixture
 def scanned(monkeypatch, client):
-    """A document with two pictures and a text, analysed without models. Yields (client, id, layout url, prompts sent to DMR)."""
+    """A document with two pictures and a text, analysed without models. Yields (client, id, layout url, prompts sent to the models)."""
     asked = []
 
     def chat(spec, img, prompt, *a, **k):
@@ -484,11 +486,10 @@ def scanned(monkeypatch, client):
             return {"text": "TYPE: image\nDESCRIPTION: Una sede" + ("." if spec is engine.config.DESCRIPTOR else " grande."), "secs": 1, "truncated": False}
         return {"text": "testo", "secs": 1, "tokens": 1, "gen_secs": 1, "truncated": False, "loop": False}
 
-    monkeypatch.setattr(dmr, "available", lambda: set())
-    monkeypatch.setattr(dmr, "has", lambda *a: True)
-    monkeypatch.setattr(dmr, "configure", lambda *a: None)
-    monkeypatch.setattr(dmr, "chat", chat)
-    monkeypatch.setattr(engine, "_find_captions", lambda *a: None)
+    monkeypatch.setattr(servers, "look", lambda url: servers.Server("dmr", {}))
+    monkeypatch.setattr(servers, "find", lambda spec, seen: spec["model"])
+    monkeypatch.setattr(servers, "prepare", lambda spec: None)
+    monkeypatch.setattr(llm, "chat", chat)
     found = [("image", [100, 100, 400, 300]), ("image", [100, 500, 400, 700]), ("text", [100, 800, 700, 860])]
     monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4", None))
     monkeypatch.setattr(boxes, "complete", lambda img, blocks, *a: blocks)
@@ -513,7 +514,7 @@ def _read(client, doc, **options):
 @pytest.mark.parametrize("stopped", [False, True])
 def test_download_does_not_wait_for_the_descriptions(monkeypatch, scanned, stopped):
     client, doc, *_ = scanned
-    seen, chat = [], dmr.chat
+    seen, chat = [], llm.chat
 
     def look(spec, *a, **k):
         if spec is engine.config.DESCRIPTOR:
@@ -522,10 +523,10 @@ def test_download_does_not_wait_for_the_descriptions(monkeypatch, scanned, stopp
             seen.append((all(p["ready"] and p["compare"] for p in run["pages"]), client.get(f"/api/runs/{run['id']}/pages/1.html").text.count("spinner"),
                          got.status_code, "in arrivo" in zipfile.ZipFile(io.BytesIO(got.content)).read("word/document.xml").decode()))
             if stopped and len(seen) == 2:
-                raise dmr.Cancelled()
+                raise servers.Cancelled()
         return chat(spec, *a, **k)
 
-    monkeypatch.setattr(dmr, "chat", look)
+    monkeypatch.setattr(llm, "chat", look)
     run = _read(client, doc)
     assert run["status"] == "done" and seen == [(True, 2, 200, False), (True, 1, 200, False)]
     assert not any("desc_pending" in b for b in run["pages"][0]["blocks"])
@@ -548,22 +549,21 @@ def test_the_model_that_describes_is_chosen(scanned):
     client, doc, _, asked = scanned
     pictures = lambda r: [b["description"] for b in r["pages"][0]["blocks"][:2]]
     small, large = engine.config.DESCRIPTORS
-    runs = [_read(client, doc, descriptor=ref) for ref in (small, large, small)]
-    assert [pictures(r) for r in runs] == [["Una sede."] * 2, ["Una sede grande."] * 2, ["Una sede."] * 2]
+    assert [pictures(_read(client, doc, descriptor=ref)) for ref in (small, large, small)] == [["Una sede."] * 2, ["Una sede grande."] * 2, ["Una sede."] * 2]
     assert len(asked) == 1 + 2 + 2  # the text once, then the pictures once for each model
     assert pictures(_read(client, doc, descriptor="no longer listed")) == ["Una sede."] * 2
 
 
 def test_failed_descriptions_are_asked_for_again(monkeypatch, scanned):
     client, doc, _, asked = scanned
-    chat, down = dmr.chat, [True]
+    chat, down = llm.chat, [True]
 
     def failing(spec, *a, **k):
         if down[0] and spec in engine.config.DESCRIPTORS.values():
-            raise dmr.ModelError("dmr_status", status=500, detail="")
+            raise servers.ModelError("dmr_status", status=500, detail="")
         return chat(spec, *a, **k)
 
-    monkeypatch.setattr(dmr, "chat", failing)
+    monkeypatch.setattr(llm, "chat", failing)
     read = lambda **o: client.get(f"/api/runs/{_read(client, doc, **o)['id']}").json()
     first = read()
     assert first["undescribed"] == 2 and [w["key"] for w in first["warnings"]] == ["descriptions_failed"]
@@ -579,17 +579,17 @@ def test_failed_descriptions_are_asked_for_again(monkeypatch, scanned):
 def test_unused_models_leave_the_memory(monkeypatch, scanned):
     client, doc, _, _ = scanned
     freed, c = [], engine.config
-    monkeypatch.setattr(dmr, "unload", freed.append)
+    monkeypatch.setattr(servers, "_unload", lambda url, specs: url == c.DMR_URL and freed.append([s["model"] for s in specs]))
     small, large = c.DESCRIPTORS
     _read(client, doc, model="glm-ocr", descriptor=large)
     ref = lambda name: c.MODELS[name]["ref"]
     assert len(freed) == 2 and freed[0] == freed[1]  # before reading and before describing
-    assert {small, ref("paddleocr-vl"), c.DECIDER["ref"]} <= set(freed[0]) and not {large, ref("glm-ocr")} & set(freed[0])
+    assert {small, ref("paddleocr-vl"), *c.DECIDERS, c.SIMILARITIES["jev-vision"]["ref"]} - {large} <= set(freed[0]) and not {large, ref("glm-ocr")} & set(freed[0])
 
 
 def test_models_that_describe():
     refs = engine.config.descriptors(" ai/qwen3-vl:4B-UD-Q4_K_XL, hf.co/someone/New-Model:Q4 ,,ai/qwen3-vl:4B-UD-Q4_K_XL")
-    assert [(d["name"], d["size_gb"], d["id"]) for d in refs.values()] == [("Qwen3-VL 4B", 3.38, "descriptor-0"), ("someone/New-Model:Q4", None, "descriptor-1")]
+    assert [(d["name"], d["size_gb"], d["id"]) for d in refs.values()] == [("Qwen3-VL 4B", 3.38, "qwen3-vl-4b"), ("someone/New-Model:Q4", None, "hf-co-someone-new-model-q4")]
     assert all(d["context"] and d["pixels"] for d in refs.values())
     assert list(engine.config.descriptors("")) == [d["ref"] for d in engine.config._REGISTRY["descriptors"]]
 
@@ -603,7 +603,7 @@ def test_models_that_read_the_text():
     version, new = other.values()
     assert version["ref"].endswith(":Q4_K_M") and version["name"] == "openbmb/MiniCPM-OCR-1.0-gguf:Q4_K_M" and version["size_gb"] is None
     assert version["prompt"] == models("minicpm-ocr")["minicpm-ocr"]["prompt"]  # another version of a known model is asked in the same way
-    assert new["prompt"] == engine.config._REGISTRY["unlisted"]["prompt"] and new["engine"] == "dmr" and new["context"]
+    assert new["prompt"] == engine.config._REGISTRY["unlisted"]["prompt"] and new["engine"] == "chat" and new["context"]
 
 
 def test_models_that_find_the_boxes(monkeypatch, scanned):
@@ -661,8 +661,8 @@ def test_layout_model_that_cannot_be_downloaded(monkeypatch):
     monkeypatch.setattr(layout, "Cdla", lambda: "fallback")
     monkeypatch.setattr(layout, "_download", lambda *a: (_ for _ in ()).throw(OSError("no network")))
     assert layout.load("pp-doclayoutv3") == ("fallback", "layout_cdla", {"key": "layout_fallback", "args": {"model": "PP-DocLayoutV3"}})
-    monkeypatch.setattr(layout, "_download", lambda *a: (_ for _ in ()).throw(dmr.Cancelled()))
-    with pytest.raises(dmr.Cancelled):  # stopped by the user during the download
+    monkeypatch.setattr(layout, "_download", lambda *a: (_ for _ in ()).throw(servers.Cancelled()))
+    with pytest.raises(servers.Cancelled):  # stopped by the user during the download
         layout.load("pp-doclayoutv3")
 
 
@@ -771,7 +771,7 @@ def test_a_stamp_after_a_formula():
 def test_a_description_with_data_is_one_quote():
     md = content.compose(_written([100, 200, 400, 510], "Grafico a barre.\n\n| | kWh |\n| --- | --- |\n| Primo | 12 |"))
     assert "\n\n> Grafico a barre.\n>\n> | | kWh |\n> | --- | --- |\n> | Primo | 12 |\n\n" in md
-    assert re.search(r"<blockquote>.*<table>.*Primo.*</table>.*</blockquote>", content.page_html(_written([100, 200, 400, 510], "Barre.\n\n| | kWh |\n| --- | --- |\n| Primo | 12 |")), re.S)
+    assert re.search(r"<blockquote[^>]*>.*<table>.*Primo.*</table>.*</blockquote>", content.page_html(_written([100, 200, 400, 510], "Barre.\n\n| | kWh |\n| --- | --- |\n| Primo | 12 |")), re.S)
     waiting = _written([100, 200, 400, 510], "", desc_pending=True)
     assert "in arrivo" in content.compose(waiting) and content.page_html(waiting).count("spinner") == 1
 
@@ -841,7 +841,7 @@ def test_reading_can_be_asked_before_the_pages_are_ready(monkeypatch, scanned, s
 def test_doubtful_pages_are_reported(monkeypatch, scanned):
     client, doc, *_ = scanned
     answer = {"text": "Un lungo discorso che non esiste nel documento originale.", "secs": 1, "tokens": 9, "gen_secs": 1, "truncated": False, "loop": False}
-    monkeypatch.setattr(dmr, "chat", lambda *a, **k: answer)
+    monkeypatch.setattr(llm, "chat", lambda *a, **k: answer)
     assert _read(client, doc, mode="content", model="xiaomi-ocr-0", descriptions=False)["warnings"] == [{"key": "pages_doubtful", "args": {"pages": "1"}}]
 
 
@@ -849,11 +849,227 @@ def test_a_page_that_fails_does_not_stop_the_others(monkeypatch, scanned):
     client, doc, *_ = scanned
 
     def broken(*a, **k):
-        raise dmr.ModelError("dmr_status", status=500, detail="")
+        raise servers.ModelError("dmr_status", status=500, detail="")
 
-    monkeypatch.setattr(dmr, "chat", broken)
+    monkeypatch.setattr(llm, "chat", broken)
     run = _read(client, doc, mode="content", model="xiaomi-ocr-0", descriptions=False)
     assert run["status"] == "done" and [w["key"] for w in run["warnings"]] == ["page_not_read"] and run["pages"][0]["markdown"] == ""
+
+
+# ---- Descriptions asked for, or taken off, when the document is already there ----
+
+MODES = pytest.mark.parametrize("mode, model", [("faithful", "glm-ocr"), ("content", "xiaomi-ocr-0")])
+
+
+def _texts(run):
+    """Descriptions of the two pictures of the document."""
+    return [x["description"] for x in run["pages"][0]["figures"] or run["pages"][0]["blocks"] if x["type"] == "image"]
+
+
+@pytest.fixture
+def result(scanned):
+    """Reads the document and gives what can be done with its result: see(), option(on), ask(*ids), drop(*ids). Each returns the run at the end of its work."""
+    client, doc, _, asked = scanned
+
+    def read(**options):
+        run = _read(client, this.doc, **options)["id"]
+        asked.clear()
+        see = lambda i=run: _finished(lambda: client.get(f"/api/runs/{i}").json())
+
+        def call(method, path, body):
+            r = client.request(method, f"/api/runs/{run}/{path}", json=body)
+            return see() if r.status_code == 200 else r
+
+        return types.SimpleNamespace(id=run, see=see, option=lambda on, **o: call("PUT", "descriptions", {"descriptions": on, **o}),
+                                     check=lambda model: call("POST", "verify", {"similarity": model}),
+                                     ask=lambda *ids: call("POST", "pictures", {"ids": ids, "describe": True}), drop=lambda *ids: call("POST", "pictures", {"ids": ids, "describe": False}))
+
+    this = types.SimpleNamespace(read=read, client=client, doc=doc, asked=asked)
+    return this
+
+
+@MODES
+def test_descriptions_can_be_asked_for_later(result, mode, model):
+    r = result.read(mode=mode, model=model, descriptions=False)
+    assert _texts(r.see()) == ["", ""] and r.see()["metrics"]["described"] == 0
+    run = r.option(True)
+    assert run["status"] == "done" and _texts(run) == ["Una sede."] * 2 and run["options"]["descriptions"] and run["metrics"]["described"] == 2
+    assert [name for name, _ in result.asked] == [engine.config.DESCRIPTOR["name"]] * 2  # the text is not read again
+    md = result.client.get(f"/api/runs/{r.id}/download/markdown").content
+    assert (zipfile.ZipFile(io.BytesIO(md)).read("document.md") if md[:2] == b"PK" else md).count(b"Una sede.") == 2
+
+
+@MODES
+def test_descriptions_are_taken_off_and_put_back_at_once(result, mode, model):
+    r = result.read(mode=mode, model=model)
+    run = r.option(False)
+    assert _texts(run) == ["", ""] and run["status"] == "done" and run["metrics"]["described"] == 0 and not run["undescribed"]
+    assert "Una sede" not in result.client.get(f"/api/runs/{r.id}/download/json").text + result.client.get(f"/api/runs/{r.id}/pages/1.html").text
+    assert _texts(r.option(True)) == ["Una sede."] * 2 and not result.asked  # they were kept
+
+
+@MODES
+def test_only_the_chosen_pictures_are_described(result, mode, model):
+    r = result.read(mode=mode, model=model, descriptions=False)
+    assert _texts(r.ask("p1b2")) == ["", "Una sede."] and len(result.asked) == 1
+    assert _texts(r.option(True)) == ["Una sede."] * 2 and len(result.asked) == 2
+    assert _texts(r.option(False)) == ["", "Una sede."]  # the option takes off only what it has added
+    assert _texts(r.drop("p1b2")) == ["", ""] and len(result.asked) == 2
+
+
+@MODES
+def test_the_description_of_one_picture_is_taken_off(result, mode, model):
+    r = result.read(mode=mode, model=model)
+    run = r.drop("p1b1")
+    assert _texts(run) == ["", "Una sede."] and not run["undescribed"]  # it is not missing: it is not wanted
+    assert _texts(r.option(True)) == ["", "Una sede."]
+    assert _texts(r.ask("p1b1")) == ["Una sede."] * 2 and not result.asked
+    r.drop("p1b1"); r.option(False)
+    assert _texts(r.option(True)) == ["Una sede."] * 2  # switched on again, it is for all the pictures
+
+
+@MODES
+def test_the_choices_on_the_pictures_outlive_a_new_reading(result, mode, model):
+    result.read(mode=mode, model=model).drop("p1b1")
+    assert _texts(result.read(mode=mode, model=model).see()) == ["", "Una sede."]
+    r = result.read(mode=mode, model=model, descriptions=False)
+    r.ask("p1b1")
+    assert _texts(result.read(mode=mode, model=model, descriptions=False).see()) == ["Una sede.", ""]
+
+
+def test_every_version_of_the_document_follows(result):
+    first, other = result.read(descriptions=False), result.read(model="minicpm-ocr", descriptions=False, comparison=True)
+    first.ask("p1b1")
+    assert _texts(other.see()) == ["Una sede.", ""]
+    first.option(True)
+    assert _texts(other.see()) == ["Una sede."] * 2 and other.see()["options"]["descriptions"] and len(result.asked) == 2
+    first.drop("p1b2")
+    assert _texts(other.see()) == ["Una sede.", ""]
+    third = result.read(model="paddleocr-vl", comparison=True)
+    assert _texts(third.see()) == ["Una sede.", ""]
+    result.read(model="minicpm-ocr", descriptions=False)  # a new main result without them
+    assert _texts(first.see()) == _texts(third.see()) == ["Una sede.", ""] and not first.see()["options"]["descriptions"]
+
+
+@MODES
+def test_another_model_writes_the_descriptions_again(result, mode, model):
+    small, large = engine.config.DESCRIPTORS
+    r = result.read(mode=mode, model=model)
+    assert _texts(r.option(True, descriptor=large)) == ["Una sede grande."] * 2 and len(result.asked) == 2
+    assert _texts(r.option(True, descriptor=small)) == ["Una sede."] * 2 and len(result.asked) == 2  # the first ones were kept
+    r.option(False, descriptor=large)
+    r.ask("p1b1")
+    assert _texts(r.option(False, descriptor=small)) == ["Una sede grande.", ""]  # asked for one by one, it stays as it is
+    assert _texts(r.option(True)) == ["Una sede."] * 2  # with the option on, they are all by the same model
+
+
+@MODES
+def test_the_option_is_followed_while_the_work_is_going_on(monkeypatch, result, mode, model):
+    chat, put, seen = llm.chat, lambda on: result.client.put(f"/api/runs/{running()['id']}/descriptions", json={"descriptions": on}), []
+    running = lambda: next(r for r in engine.RUNS.values() if r["status"] == "running")
+
+    def during(spec, img, prompt, *a, **k):
+        reading = spec not in engine.config.DESCRIPTORS.values()
+        seen.append("read" if reading else "described")
+        if reading or len(seen) == 2:
+            assert put(reading).status_code == 200  # switched on during the reading, and off at the first description
+        return chat(spec, img, prompt, *a, **k)
+
+    monkeypatch.setattr(llm, "chat", during)
+    r = result.read(mode=mode, model=model, descriptions=False)
+    run = r.see()
+    assert run["status"] == "done" and _texts(run) == ["", ""] and seen == ["read", "described"] and not run["warnings"] and not run["undescribed"]
+    assert _texts(r.option(True)) == ["Una sede."] * 2 and len(seen) == 3  # the first one had been written meanwhile
+
+
+def test_a_picture_asked_for_comes_before_the_others(monkeypatch, result):
+    chat, order = llm.chat, []
+
+    def during(spec, img, *a, **k):
+        order.append(img.shape[0])
+        if len(order) == 1:
+            run = next(r for r in engine.RUNS.values() if r["status"] == "running")
+            for b in run["pages"][0]["blocks"][:2]:
+                assert b["desc_pending"]
+            assert result.client.post(f"/api/runs/{run['id']}/pictures", json={"ids": ["p1b3"], "describe": True}).status_code == 200
+        return chat(spec, img, *a, **k)
+
+    found = [("image", [100, 100, 400, 300]), ("image", [100, 500, 400, 700]), ("image", [100, 800, 700, 860])]
+    url = f"/api/documents/{result.doc}/layout"
+    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4", None))
+    result.client.post(url, json={"dpi": 100})
+    assert _finished(lambda: result.client.get(url).json())["status"] == "done"
+    monkeypatch.setattr(llm, "chat", during)
+    assert _texts(result.read().see()) == ["Una sede."] * 3
+    assert order[0] == order[2] > 2 * order[1]  # the third picture is the low one
+
+
+def test_what_cannot_be_described(monkeypatch, result):
+    r = result.read(descriptions=False)
+    assert r.ask("p1b3").json()["detail"]["key"] == r.ask("nothing").json()["detail"]["key"] == "not_a_picture"
+    monkeypatch.setattr(servers, "find", lambda spec, seen: None)
+    for no in (r.ask("p1b1"), r.option(True)):
+        assert no.status_code == 409 and no.json()["detail"]["key"] == "model_missing"
+    assert _texts(r.see()) == ["", ""] and not r.see()["options"]["descriptions"]
+    assert r.option(False)["status"] == "done"  # nothing to write: no model is needed
+    engine.RUNS[r.id].update(status="cancelled", composed=False)
+    assert r.option(False).json()["detail"]["key"] == "run_not_done"
+
+
+def test_what_is_described_on_request():
+    """Pictures with a caption of their own can be, texts that were read cannot."""
+    bl = [B("a", "image", [100, 100, 500, 400]), B("c", "caption", [200, 410, 400, 430], "Figura 1. La sede centrale"), B("f", "formula", [0, 0, 9, 9], "x^2"),
+          B("g", "formula", [0, 0, 9, 9], status="failed"), B("t", "table", [0, 0, 9, 9], table=T.parse_table("<table><tr><td>1</td></tr></table>")), B("u", "table", [0, 0, 9, 9])]
+    assert [b["id"] for b in engine.pictures({"blocks": bl})] == ["a", "g", "u"]
+
+
+@MODES
+def test_after_a_stop_the_missing_ones_can_be_asked_for(monkeypatch, result, mode, model):
+    chat, stop = llm.chat, [True]
+
+    def stopping(spec, *a, **k):
+        if stop and spec in engine.config.DESCRIPTORS.values() and stop.pop():
+            result.client.post(f"/api/runs/{next(r for r in engine.RUNS.values() if r['status'] == 'running')['id']}/cancel")
+            raise servers.Cancelled()
+        return chat(spec, *a, **k)
+
+    r = result.read(mode=mode, model=model, descriptions=False)
+    monkeypatch.setattr(llm, "chat", stopping)
+    run = r.option(True)
+    assert run["status"] == "done" and _texts(run) == ["", ""] and run["undescribed"] == 2 and [w["key"] for w in run["warnings"]] == ["extras_cancelled"]
+    run = r.option(True)
+    assert _texts(run) == ["Una sede."] * 2 and not run["warnings"] and not run["undescribed"]
+
+
+@MODES
+def test_descriptions_of_earlier_versions_can_be_taken_off_and_put_back(result, mode, model):
+    r = result.read(mode=mode, model=model)
+    for b in engine.RUNS[r.id]["pages"][0]["figures" if mode == "content" else "blocks"]:
+        b.pop("desc_made", None)  # they only had the text
+    engine.save(engine.RUNS[r.id])
+    engine.load_all()
+    assert _texts(r.option(False)) == ["", ""]
+    assert _texts(r.option(True)) == ["Una sede."] * 2 and not result.asked
+
+
+def test_a_restart_during_the_descriptions_keeps_the_document(result):
+    r = result.read(descriptions=False)
+    run = engine.RUNS[r.id]
+    run.update(status="running", options={**run["options"], "descriptions": True})
+    engine._plan(run)
+    engine.save(run)
+    engine.load_all()
+    run = r.see()
+    assert run["status"] == "done" and [w["key"] for w in run["warnings"]] == ["extras_cancelled"] and run["undescribed"] == 2
+    assert not any("desc_pending" in b for b in run["pages"][0]["blocks"])
+    assert _texts(r.option(True)) == ["Una sede."] * 2
+
+
+def test_pictures_of_whole_pages_can_be_pointed_at(result):
+    r = result.read(mode="content", model="xiaomi-ocr-0")
+    html = result.client.get(f"/api/runs/{r.id}/pages/1.html").text
+    assert re.findall(r'<blockquote data-id="(\w+)">\s*<p>Una sede.</p>', html) == ["p1b1", "p1b2"]
+    assert result.client.get(f"/api/runs/{r.id}/crops/p1b2.png").headers["content-type"] == "image/png"
 
 
 def test_structure_reads_the_confirmed_boxes(monkeypatch, tmp_path):
@@ -868,7 +1084,7 @@ def test_structure_reads_the_confirmed_boxes(monkeypatch, tmp_path):
     line = {"text": "dal vecchio OCR", "bbox": [0, 60, 50, 70], "score": 1}
     bl = [B("a", "title", [0, 0, 50, 10], status="pending"), B("i", "image", [0, 10, 50, 20], status="pending"), B("t", "table", [0, 20, 50, 40], status="pending"),
           B("x", "text", [0, 60, 50, 70], status="pending", lines=[line])]
-    engine._structure(tmp_path / "p.png", bl, "it")
+    engine._structure("http://structure:8001", tmp_path / "p.png", bl, "it")
     assert [x["label"] for x in json.loads(sent["boxes"])] == ["doc_title", "table", "text"] and sent["url"].endswith("/read")
     assert [b["status"] for b in bl] == ["ok", "ok", "ok", "fallback"] and bl[2]["table"][0][0]["text"] == "1" and bl[3]["text"] == "dal vecchio OCR"
 
@@ -1018,7 +1234,7 @@ def test_the_place_of_the_added_words_in_the_rebuilt_page(tmp_path):
 
 def test_charts_stay_pictures(monkeypatch, tmp_path):
     read = B("c", "chart", [100, 100, 500, 400], status="")
-    monkeypatch.setattr(dmr, "chat", lambda *a, **k: pytest.fail("a chart must not be read"))
+    monkeypatch.setattr(llm, "chat", lambda *a, **k: pytest.fail("a chart must not be read"))
     engine._recognize(config.MODELS["xiaomi-ocr-0"], None, read, None)  # it has a request for charts, used only for the content
     assert read["status"] == "ok" and not read["table"]
     cells = [[{"text": "Primo", "rs": 1, "cs": 1, "head": True, "x": 0}, {"text": "18000", "rs": 1, "cs": 1, "head": True, "x": 1}]]
@@ -1082,46 +1298,401 @@ def test_similarity_with_decision_model(monkeypatch):
     from bestocr import similarity
     img = np.full((400, 600, 3), 255, np.uint8)
     cv2.putText(img, "testo", (20, 60), 0, 1, (0, 0, 0), 2)
-    seen = []
-    monkeypatch.setattr(similarity.dmr, "choose", lambda spec, im, *a: seen.append(im.shape) or {"A": 0.3, "B": 0.7})
+    seen, spec = [], config.similarities()["jev-vision"]
+    monkeypatch.setattr(similarity.llm, "choose", lambda model, im, *a: seen.append((model, im.shape)) or {"A": 0.3, "B": 0.7})
     blocks = [{"id": "a", "bbox": [10, 20, 200, 80]}, {"id": "b", "bbox": [10, 200, 200, 260]}]
-    assert similarity.judge(similarity.by_decision, img, img, blocks, {"a": [0, 10, 300, 390]}) == {"a": 0.3, "b": 0.0}
-    assert len(seen) == 1 and seen[0][0] < 260  # the missing block asks nothing, the white below is trimmed
-    done = [{"compare": {"chars": 10, "dist": 0, "layout": 1.0, "diffs": [], "judged": {"a": 0.3, "b": 0.8}}}]
-    assert compare.summary(done)["jev_sim"] == 0.5
+    assert similarity.judge(spec, img, img, blocks, {"a": [0, 10, 300, 390]}) == {"a": 0.3, "b": 0.0}
+    assert len(seen) == 1 and seen[0][0] is spec and seen[0][1][0] < 260  # the missing block asks nothing, the white below is trimmed
+    done = [{"compare": {"chars": 10, "dist": 0, "layout": 1.0, "diffs": [], "judged": {"a": 0.3, "b": 0.5}, **more}} for more in ({}, {"same": 0.8})]
+    assert [compare.summary([p])["jev_sim"] for p in done] == [0.5, 0]  # each model has its own threshold
 
 
-def test_similarity_with_the_model_made_for_ocr(monkeypatch):
+def test_the_last_word_is_not_cut_where_the_next_box_starts():
     from bestocr import similarity
-    config, sent = engine.config, []
-    monkeypatch.setattr(config, "JUDGE", {**config._REGISTRY["judge"], "url": "http://jev"})
-    monkeypatch.setattr(config, "SIMILARITY", "jev")
-    answer = {"status_code": 200, "json": lambda: {"answers": {"same": {"noul": 0.12345}}}}
-    monkeypatch.setattr(similarity.httpx, "post", lambda url, json, **k: sent.append((url, json)) or types.SimpleNamespace(**answer))
+    img = np.full((400, 600, 3), 255, np.uint8)
+    for x1, x2 in ((30, 110), (120, 170), (173, 226)):  # two words, and a letter gap in the second
+        img[30:50, x1:x2] = 0
+    img[100:380, 240:580] = 0  # a chart, lower down in the next box
+    boxes = {"a": [20, 10, 200, 390], "b": [205, 10, 590, 390]}
+    assert 226 <= similarity._whole(img, "a", boxes)[2] < 240
+    img[30:50, 180:226] = 255  # now the word ends before
+    assert similarity._whole(img, "a", boxes)[2] <= 205
+
+
+def test_rebuilt_crop_leaves_out_the_line_above():
+    from bestocr import similarity
+    img = np.full((60, 300, 3), 255, np.uint8)
+    img[0:4, 40:160] = 0  # feet of the letters of the line above: the box starts a little before its own line
+    img[14:30, 20:180] = 0
+    crop = similarity._cut(img, (0, 0, 300, 60), trim=True)
+    assert crop[:, :, 0].min(axis=1)[0] == 255 and (crop[:, 20:180] == 0).all(axis=(1, 2)).sum() == 16
+    img[0:4] = 255
+    img[0:16, 20:180] = 0  # its own line, very close to the edge
+    assert (similarity._cut(img, (0, 0, 300, 60), trim=True)[:, 20:180] == 0).all(axis=(1, 2)).sum() == 30
+    img[14:30] = 255
+    img[0:3, 90:100] = 0
+    img[3:16] = 255  # nothing else in the box
+    assert similarity._cut(img, (0, 0, 300, 60), trim=True)[:3, 90:100].max() == 0
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """A llama.cpp server that starts without a model, as in the container "jev", or one of another kind. Yields what it holds and the requests it receives."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = types.SimpleNamespace(models={}, asked=[], refuses=False, stops=False, pages=None)  # pages: answers of the other kinds {path: body}
+
+    class Handler(BaseHTTPRequestHandler):
+        log_message = lambda *a: None
+
+        def answer(self, body, code=200):
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(body.encode() if isinstance(body, str) else json.dumps(body).encode())
+
+        def do_GET(self):
+            if seen.pages is not None:
+                return self.answer(seen.pages.get(self.path, "not here"), 200 if self.path in seen.pages else 404)
+            if self.path == "/models":
+                return self.answer({"data": [{"id": k, "status": {"value": v}} for k, v in seen.models.items()]})
+            if self.path == "/props":
+                return self.answer({"role": "router"})
+            self.send_response(200)
+            self.end_headers()
+            say = lambda model, event, **data: (self.wfile.write(f"data: {json.dumps({'model': model, 'event': event, **data})}\n\n".encode()), self.wfile.flush())
+            say("other", "download_finished")
+            while not seen.models:
+                time.sleep(0.01)
+            ref = next(iter(seen.models))
+            say(ref, "download_progress", data={"progress": {"mmproj": {"done": 100, "total": 100}, "model": {"done": 50, "total": 300}}})
+            time.sleep(0.3)
+            if seen.stops:
+                seen.models.clear()
+            else:
+                seen.models[ref] = "unloaded"
+            say(ref, "download_failed" if seen.stops else "download_finished")
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            seen.asked.append((self.path, body))
+            if self.path == "/models" and seen.refuses:
+                return self.answer({"error": {"message": "resolves no file to download"}}, 400)
+            if self.path == "/models":
+                seen.models[body["model"]] = "downloading"
+            if self.path.endswith("/chat/completions"):
+                return self.answer('data: {"choices": [{"delta": {"content": "testo"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+            self.answer({"answers": {"same": {"noul": 0.12345}}} if self.path == "/v1/systemone" else {"success": True})
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    http.daemon_threads = True
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    seen.url = f"http://127.0.0.1:{http.server_port}"
+    monkeypatch.setitem(config.SIMILARITIES, "minicpm-ocr-jev", config.similarities(seen.url + "@minicpm-ocr-jev")["minicpm-ocr-jev"])
+    monkeypatch.setattr(servers, "_seen", {})
+    monkeypatch.setattr(servers, "pulls", {})
+    yield seen
+    http.shutdown()
+
+
+def test_the_server_of_each_model(monkeypatch):
+    monkeypatch.setattr(config, "PROBLEMS", [])
+    where = lambda models: [(m["id"], m["url"], m["model"], m["name"]) for m in models.values()]
+    dmr, jev_vision, qwen = config.DMR_URL, "hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M", "ai/qwen3-vl:2B-UD-Q4_K_XL"
+    assert where(config.deciders(f"{jev_vision},http://jev:8002@{qwen},https://remoto.com:5000@minicpm-ocr-jev")) == [
+        ("jev-vision", dmr, jev_vision, "Jev-Vision 2B"), ("qwen3-vl-2b", "http://jev:8002", qwen, "Qwen3-VL 2B")]
+    assert config.PROBLEMS == [{"key": "model_not_suitable", "args": {"variable": "DECISION_MODELS", "model": "minicpm-ocr-jev"}}]  # it cannot look for captions
+    assert config.similarities("https://remoto.com:5000@minicpm-ocr-jev")["minicpm-ocr-jev"]["url"] == "https://remoto.com:5000"
+    # Without a server: DMR, except the two models that it cannot run.
+    assert {m["url"] for m in config.ocr_models().values() if m["engine"] == "chat"} == {dmr} and config.ocr_models()["pp-structurev3"]["url"] == "http://structure:8001"
+    assert config.similarities()["minicpm-ocr-jev"]["url"] == "http://jev:8002" and "url" not in config.similarities()["image"]
+    assert config.ocr_models("gpu:8001/@pp-structurev3")["pp-structurev3"]["url"] == "http://gpu:8001"
+    # The same model on two servers can be told apart, also in the results.
+    two = config.descriptors(f"qwen3-vl-2b,http://gpu.lan:8000/v1/@{qwen},http://gpu.lan:8000@{qwen}")
+    assert where(two) == [("qwen3-vl-2b", dmr, qwen, "Qwen3-VL 2B"), ("qwen3-vl-2b-gpu-lan-8000", "http://gpu.lan:8000", qwen, "Qwen3-VL 2B (gpu.lan:8000)")]
+    assert list(two) == [qwen, qwen + "@gpu.lan:8000"]
+    # A version of a known model is asked in the same way wherever it is, a digest is not a server, a password is not shown.
+    other = config.ocr_models("https://me:secret@gpu.lan@PaddlePaddle/PaddleOCR-VL-1.8,http://gpu.lan@ai/some@sha256:ab12,ai/some@sha256:ab12").values()
+    assert [(m["url"], m["model"]) for m in other] == [("https://me:secret@gpu.lan", "PaddlePaddle/PaddleOCR-VL-1.8"), ("http://gpu.lan", "ai/some@sha256:ab12"), (dmr, "ai/some@sha256:ab12")]
+    assert next(iter(other))["prompt"] == config.ocr_models()["paddleocr-vl"]["prompt"] and "secret" not in str([m["id"] + m["name"] for m in other])
+    config.PROBLEMS.clear()
+    assert list(config.ocr_models("http://gpu.lan:8000,https://me:secret@@glm-ocr,ftp://gpu.lan@glm-ocr,minicpm-ocr-jev")) == list(config.ocr_models())  # nothing can be used
+    assert [p["key"] for p in config.PROBLEMS] == ["entry_not_valid"] * 3 + ["model_not_suitable"] and "secret" not in str(config.PROBLEMS)
+
+
+LISTED = lambda *ids, by="vllm": {"/v1/models": {"data": [{"id": i, "owned_by": by} for i in ids]}}
+
+
+@pytest.mark.parametrize("pages,asked,kind,name", [
+    ({"/models": [{"tags": ["docker.io/ai/glm-ocr:q8_0"]}]}, "glm-ocr", "dmr", "ai/glm-ocr:q8_0"),
+    ({"/models": []}, "glm-ocr", "dmr", None),
+    ({"/models": {"data": []}, "/props": {"role": "router"}}, "glm-ocr", "router", None),
+    ({"/models": {"data": [{"id": "ggml-org/GLM-OCR-GGUF:Q8_0", "status": {"value": "unloaded"}}]}}, "glm-ocr", "router", "ggml-org/GLM-OCR-GGUF:Q8_0"),  # not from Docker Hub
+    ({"/models": {"data": [{"id": "ggml-org/GLM-OCR-GGUF:Q8_0", "status": {"value": "downloading"}}]}}, "glm-ocr", "router", None),
+    ({"/models": {"data": [{"id": "a/PaddleOCR-VL-GGUF:Q4", "status": {"value": "unloaded"}}, {"id": "PaddleOCR-VL-1.8", "status": {"value": "loaded"}}]}}, "paddleocr-vl", "router", "PaddleOCR-VL-1.8"),
+    ({"/models": {"data": [{"id": "PaddlePaddle/PaddleOCR-VL-1.8-GGUF:F16", "status": {"value": "loaded"}}]}}, "paddleocr-vl", "router", "PaddlePaddle/PaddleOCR-VL-1.8-GGUF:F16"),
+    (LISTED("PaddlePaddle/PaddleOCR-VL-1.8"), "paddleocr-vl", "other", "PaddlePaddle/PaddleOCR-VL-1.8"),
+    ({"/models": "<html>", **LISTED("a/MiniCPM-OCR-Jev", "a/MiniCPM-OCR-1.0")}, "minicpm-ocr", "other", "a/MiniCPM-OCR-1.0"),
+    (LISTED("mio"), "mio", "other", "mio"),
+    (LISTED("another"), "glm-ocr", "other", None),
+    (LISTED("/models/model.gguf", by="llamacpp"), "glm-ocr", "other", "/models/model.gguf"),  # its only model answers to any name
+])
+def test_kinds_of_servers(server, pages, asked, kind, name):
+    server.pages, spec = pages, next(iter(config.ocr_models(f"{server.url}@{asked}").values()))
+    seen = servers.look(server.url)
+    assert seen.kind == kind and servers.find(spec, seen) == name and servers.ready(spec) == bool(name)
+    if name:
+        assert llm.chat(spec, np.zeros((300, 300, 3), np.uint8), "OCR:")["text"] == "testo"
+        path, body = server.asked[-1]
+        assert body["model"] == name and path == ("/engines/llama.cpp" if kind == "dmr" else "") + "/v1/chat/completions"
+        servers.prepare(spec)
+        assert (server.asked[-1][0] == "/engines/_configure") == (kind == "dmr")
+
+
+def test_a_server_that_cannot_download_its_model(monkeypatch, client, server):
+    server.pages = LISTED("another")
+    monkeypatch.setattr(config, "MODELS", config.ocr_models(server.url.replace("//", "//me:secret@") + "@glm-ocr"))
+    answer = client.get("/api/config")
+    m = answer.json()["models"][0]
+    assert m["up"] and not m["ready"] and not m["pulls"] and m["server"] == server.url and "secret" not in answer.text
+    r = client.post("/api/models/glm-ocr/pull")
+    assert r.status_code == 409 and r.json()["detail"] == {"key": "model_not_served", "args": {"model": "GLM-OCR", "server": server.url}}
+    assert client.post("/api/models/other/pull").status_code == 404 and client.post("/api/similarities/image/pull").status_code == 404
+
+
+def test_only_this_computer_is_told_to_free_the_memory(monkeypatch, server):
+    told = []
+    call = servers.call
+    monkeypatch.setattr(servers, "call", lambda method, url, *a, **k: told.append(url) or call(method, url, *a, **k))
+    glm, paddle, far = (next(iter(config.ocr_models(x).values())) for x in (server.url + "@glm-ocr", server.url + "@paddleocr-vl", "https://gpu.lan@glm-ocr"))
+    server.models = {"ggml-org/GLM-OCR-GGUF:Q8_0": "loaded", "PaddlePaddle/PaddleOCR-VL-1.8-GGUF:F16": "sleeping", "someone/else:Q4": "loaded"}
+    servers.make_room([paddle], [glm, paddle, far])
+    assert server.asked == [("/models/unload", {"model": "ggml-org/GLM-OCR-GGUF:Q8_0"})]
+    server.models["ggml-org/GLM-OCR-GGUF:Q8_0"] = "unloaded"
+    servers.free(glm); servers.free(far)
+    assert len(server.asked) == 1 and set(told) == {server.url}
+    servers.free(paddle)
+    assert server.asked[1:] == [("/models/unload", {"model": "PaddlePaddle/PaddleOCR-VL-1.8-GGUF:F16"})]
+
+
+def test_similarity_with_the_model_made_for_ocr(server):
+    from bestocr import similarity
+    spec = config.SIMILARITIES["minicpm-ocr-jev"]
     img = np.full((400, 600, 3), 255, np.uint8)
     cv2.putText(img, "testo", (20, 60), 0, 1, (0, 0, 0), 2)
     cell = {"text": "12", "rs": 1, "cs": 1, "head": False, "x": 0}
     blocks = [{"id": "a", "type": "formula", "text": "x^2", "bbox": [10, 20, 200, 80]}, {"id": "b", "type": "table", "text": "", "table": [[cell]], "bbox": [10, 20, 200, 80]}]
     places = {b["id"]: [0, 10, 300, 390] for b in blocks}
-    assert similarity.judge(similarity.by_judge, img, img, blocks, places) == {"a": 0.123, "b": 0.123}
-    assert [b["state"] for _, b in sent] == ["x^2", T.table_html([[cell]])] and sent[0][0] == "http://jev/v1/systemone"
-    assert all(len(b["files"]) == 2 and b["questions"] == {"same": {"type": "noul"}} for _, b in sent)  # it accepts no instructions
-    monkeypatch.setattr(similarity.httpx, "get", lambda *a, **k: types.SimpleNamespace(status_code=503))  # still loading
-    run = {"warnings": []}
-    assert engine._judge(run) is None and run["warnings"][0]["key"] == "judge_unreachable"
+    assert similarity.judge(spec, img, img, blocks, places) == {"a": 0.123, "b": 0.123}
+    assert [b["state"] for _, b in server.asked] == ["x^2", T.table_html([[cell]])] and server.asked[0][0] == "/v1/systemone"
+    assert all(b["model"] == spec["ref"] and len(b["files"]) == 2 and b["questions"] == {"same": {"type": "noul"}} for _, b in server.asked)  # it accepts no instructions
+
+
+def test_the_model_made_for_ocr_is_downloaded_from_the_interface(monkeypatch, client, server):
+    ref = config.SIMILARITIES["minicpm-ocr-jev"]["ref"]
+    shown = lambda: next(m for m in client.get("/api/config").json()["similarities"] if m["id"] == "minicpm-ocr-jev")
+
+    def ended():
+        for _ in range(100):
+            if (m := shown())["pull"]["state"] != "running":
+                return m
+            seen.add(m["pull"]["percent"])
+            time.sleep(0.02)
+
+    seen = set()
+    assert not shown()["ready"] and shown()["up"] and shown()["pull"] is None
+    assert client.post("/api/similarities/minicpm-ocr-jev/pull").status_code == 200
+    m = ended()
+    assert m["ready"] and m["pull"]["state"] == "done" and 38 in seen and server.asked == [("/models", {"model": ref})]
+    server.models.clear()
+    server.stops = True
+    client.post("/api/similarities/minicpm-ocr-jev/pull")
+    assert ended()["pull"]["error"]["key"] == "pull_missing" and not shown()["ready"]
+    server.refuses = True
+    client.post("/api/similarities/minicpm-ocr-jev/pull")
+    assert "resolves no file" in ended()["pull"]["error"]["args"]["detail"]
+    monkeypatch.setitem(config.SIMILARITIES, "minicpm-ocr-jev", {**config.SIMILARITIES["minicpm-ocr-jev"], "url": "http://127.0.0.1:9"})
+    assert not shown()["ready"] and not shown()["up"] and client.post("/api/similarities/minicpm-ocr-jev/pull").status_code == 503
+
+
+def test_models_that_look_for_captions_and_check_the_words():
+    first = next(iter(config.deciders()))
+    assert config.DECIDER["ref"] == first and "Jev-Vision-2B" in first and all(d["context"] and d["pixels"] for d in config.deciders().values())
+    assert [(d["id"], d["ref"], d["name"]) for d in config.deciders("ai/qwen3-vl:2B-UD-Q4_K_XL, hf.co/a/B:Q4").values()] == [
+        ("qwen3-vl-2b", "ai/qwen3-vl:2B-UD-Q4_K_XL", "Qwen3-VL 2B"), ("hf-co-a-b-q4", "hf.co/a/B:Q4", "a/B:Q4")]
+    every = config.similarities()
+    assert list(every) == ["image", "pp-ocrv6", "minicpm-ocr-jev", "jev-vision"] and config.SIMILARITY["id"] == "image" and every["jev-vision"]["ref"] == first
+    some = list(config.similarities(" PP-OCRv6,hf.co/openbmb/MiniCPM-OCR-Jev-gguf:Q8_0 ,ai/qwen3-vl:2B-UD-Q4_K_XL,,pp-ocrv6").values())
+    assert [m["engine"] for m in some] == ["ocr", "jev", "chat"] and some[1]["ref"] == "hf.co/openbmb/MiniCPM-OCR-Jev-gguf:Q8_0" and some[2]["name"] == "Qwen3-VL 2B"
+    assert [m.get("same") for m in some] == [None, 0.8, 0.4] and some[2]["context"] and len({m["id"] for m in some}) == 3
+
+
+def test_models_to_choose_from(monkeypatch, client):
+    monkeypatch.setattr(servers, "look", lambda url: servers.Server("dmr", {config.DECIDER["ref"]: None}) if url == config.DMR_URL else servers.Server("router", {}))
+    c = client.get("/api/config").json()
+    assert [(m["ref"], m["ready"]) for m in c["deciders"]] == [(ref, ref == config.DECIDER["ref"]) for ref in config.DECIDERS]
+    assert [(m["id"], m["ready"]) for m in c["similarities"]] == [("image", True), ("pp-ocrv6", True), ("minicpm-ocr-jev", False), ("jev-vision", True)]
+
+
+@pytest.fixture
+def judges(monkeypatch):
+    """Both kinds of decision models, with their opinions. Yields the questions, and the models taken off the memory."""
+    seen = types.SimpleNamespace(asked=[], freed=[], ready=True)
+    monkeypatch.setattr(llm, "choose", lambda spec, *a: seen.asked.append(spec["id"]) or {"A": 0.5, "B": 0.5})
+    monkeypatch.setattr(servers, "ready", lambda spec: seen.ready or spec["id"] != "minicpm-ocr-jev")
+    monkeypatch.setattr(llm, "judge", lambda spec, *a: seen.asked.append(spec["id"]) or 0.5)
+    monkeypatch.setattr(servers, "_unload", lambda url, specs: seen.freed.append((url, [s["id"] for s in specs])))
+    return seen
+
+
+def test_the_model_that_checks_the_words_is_chosen(result, judges):
+    r = result.read(similarity="jev-vision")
+    run, page = r.see(), lambda run: run["pages"][0]["compare"]
+    assert page(run)["judged"] == {"p1b3": 0.5} and page(run)["check"] == "jev-vision" and run["metrics"]["jev_sim"] == 1 and judges.asked == ["jev-vision"]
+    run = r.check("minicpm-ocr-jev")
+    assert page(run)["judged"] == {"p1b3": 0.5} and page(run)["check"] == "minicpm-ocr-jev" and run["metrics"]["jev_sim"] == 0  # it has another threshold
+    assert run["options"]["similarity"] == "minicpm-ocr-jev" and not result.asked and judges.asked == ["jev-vision", "minicpm-ocr-jev"]
+    assert judges.freed[-1] == ("http://jev:8002", ["minicpm-ocr-jev"])  # it leaves the memory at once
+    run = r.check("jev-vision")
+    assert run["metrics"]["jev_sim"] == 1 and len(judges.asked) == 2  # its opinions were kept
+    run = r.check("pp-ocrv6")
+    assert page(run)["text"] is not None and run["metrics"]["text_sim"] is not None and run["metrics"]["jev_sim"] is None and "judged" not in page(run)
+    run = r.check("image")
+    assert page(run)["text"] is None and run["metrics"]["text_sim"] is None and page(run)["check"] == "image"
+    assert r.check(None)["options"]["similarity"] == "image" and result.read(similarity="no longer listed").see()["options"]["similarity"] == "image"
+
+
+def test_a_check_that_could_not_be_done_can_be_asked_for_again(result, judges):
+    judges.ready = False
+    r = result.read(similarity="minicpm-ocr-jev")
+    run = r.see()
+    assert [w["key"] for w in run["warnings"]] == ["verify_not_judged"] and run["metrics"]["fidelity"] is not None and run["pages"][0]["compare"]["check"] is None
+    assert [w["key"] for w in r.check("minicpm-ocr-jev")["warnings"]] == ["verify_not_judged"]  # only once
+    judges.ready = True
+    run = r.check("minicpm-ocr-jev")
+    assert not run["warnings"] and run["pages"][0]["compare"]["check"] == "minicpm-ocr-jev" and judges.asked == ["minicpm-ocr-jev"]
+
+
+def test_the_images_are_compared_even_if_the_model_fails(monkeypatch, result, judges):
+    monkeypatch.setattr(llm, "judge", lambda *a: (_ for _ in ()).throw(servers.ModelError("no_probabilities")))
+    run = result.read(similarity="minicpm-ocr-jev").see()
+    c = run["pages"][0]["compare"]
+    assert [w["key"] for w in run["warnings"]] == ["verify_judge_failed"] and c["fidelity"] is not None and c["check"] is None and "judged" not in c
+
+
+@pytest.fixture
+def captioned(monkeypatch, result):
+    """A short text beside each picture. The first decision model takes the first one for a caption, the second model the other one."""
+    found = [("image", [100, 100, 400, 300]), ("text", [420, 180, 620, 220]), ("image", [100, 500, 400, 700]), ("text", [420, 580, 620, 620])]
+    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4", None))
+    img = np.full((1100, 800, 3), 255, np.uint8)
+    for k, (x1, y1, x2, y2) in found:
+        cv2.rectangle(img, (x1 + 5, y1 + 5), (x2 - 5, y2 - 5), (90, 120, 160), -1) if k == "image" else cv2.putText(img, "Una didascalia", (x1, y2 - 10), 0, 0.7, (0, 0, 0), 2)
+    chat, result.sought = llm.chat, []
+    monkeypatch.setattr(llm, "chat", lambda spec, *a, **k: chat(spec, *a, **k) if spec in config.DESCRIPTORS.values() else {**chat(spec, *a, **k), "text": "La sede vista da nord"})
+
+    def find(spec, img, fig, blocks, page, taken=()):
+        result.sought.append((spec["id"], fig["id"]))
+        caption = {"jev-vision": ("p1b1", "p1b2"), "qwen3-vl-2b": ("p1b3", "p1b4")}[spec["id"]]
+        return next((b for b in blocks if caption == (fig["id"], b["id"])), None), 0.9
+
+    monkeypatch.setattr(engine.captions, "find", find)
+    result.doc = result.client.post("/api/documents", files={"file": ("a.png", imaging.png(img))}).json()["id"]
+    url = f"/api/documents/{result.doc}/layout"
+    result.client.post(url, json={"dpi": 100})
+    assert _finished(lambda: result.client.get(url).json())["status"] == "done"
+    return result
+
+
+def test_the_model_that_looks_for_captions_is_chosen(captioned):
+    first, second = config.DECIDERS
+    assert _texts(captioned.read(decider=second).see()) == ["Una sede.", ""] and captioned.sought == [("qwen3-vl-2b", "p1b1"), ("qwen3-vl-2b", "p1b3")]
+    captioned.sought.clear()
+    r = captioned.read(decider=first)
+    assert _texts(r.see()) == ["", "Una sede."] and captioned.sought == [("jev-vision", "p1b1"), ("jev-vision", "p1b3")]
+    captioned.sought.clear()
+    assert _texts(r.option(True, decider=second)) == ["Una sede.", ""] and r.see()["options"]["decider"] == second
+    assert _texts(r.option(True, decider=first)) == ["", "Una sede."] and not captioned.sought and not captioned.asked  # both had answered already
+
+
+def test_the_models_that_help_take_turns_in_the_memory(monkeypatch, captioned, judges):
+    freed, first, second = [], *config.DECIDERS
+    monkeypatch.setattr(servers, "_unload", lambda url, specs: url == config.DMR_URL and freed.append([s["model"] for s in specs]))
+    r, reader = captioned.read(decider=first, similarity="pp-ocrv6"), config.MODELS["glm-ocr"]["ref"]
+    all_ = {m["ref"] for group in (config.MODELS, config.DESCRIPTORS, config.DECIDERS) for m in group.values() if m.get("ref")}
+    kept = lambda: [all_ - set(refs) for refs in freed]
+    writer = config.DESCRIPTOR["ref"]
+    assert kept() == [{reader, writer}, {reader, first}, {reader, writer}]  # to read, to look for the captions, to describe
+    freed.clear()
+    r.check("jev-vision"); r.check("minicpm-ocr-jev")
+    assert kept() == [{reader, first}, {reader}]  # the last one is on another server
+
+
+def test_captions_are_looked_for_again_beside_the_result(captioned):
+    first, second = config.DECIDERS
+    r, other = captioned.read(), captioned.read(model="minicpm-ocr", comparison=True)
+    assert _texts(r.see()) == _texts(other.see()) == ["", "Una sede."] and len(captioned.sought) == 2
+    run = r.option(True, decider=second)
+    assert _texts(run) == ["Una sede.", ""] and [b.get("caption") for b in run["pages"][0]["blocks"]] == [None, None, "p1b4", None]
+    assert run["status"] == "done" and not run["undescribed"] and not run["warnings"] and len(captioned.sought) == 4 and len(captioned.asked) == 1  # only a picture is described
+    assert _texts(other.see()) == ["Una sede.", ""] and other.see()["options"]["decider"] == second and len(captioned.sought) == 4
+    r.option(False, decider=first)
+    assert _texts(r.option(True)) == ["", "Una sede."] and len(captioned.sought) == 4
+    assert _texts(captioned.read().see()) == ["", "Una sede."] and len(captioned.sought) == 4
+
+
+def test_the_caption_model_can_change_during_the_work(monkeypatch, captioned):
+    find, second = engine.captions.find, list(config.DECIDERS)[1]
+    running = lambda: next(r for r in engine.RUNS.values() if r["status"] == "running")
+
+    def during(spec, *a, **k):
+        if not captioned.sought:
+            assert captioned.client.put(f"/api/runs/{running()['id']}/descriptions", json={"descriptions": True, "decider": second}).status_code == 200
+        return find(spec, *a, **k)
+
+    monkeypatch.setattr(engine.captions, "find", during)
+    run = captioned.read().see()
+    assert run["status"] == "done" and _texts(run) == ["Una sede.", ""] and captioned.sought == [("jev-vision", "p1b1"), ("qwen3-vl-2b", "p1b1"), ("qwen3-vl-2b", "p1b3")]
+
+
+def test_captions_need_their_model(monkeypatch, captioned):
+    r, second = captioned.read(), list(config.DECIDERS)[1]
+    monkeypatch.setattr(servers, "find", lambda spec, seen: None if spec["ref"] == second else spec["model"])
+    no = r.option(True, decider=second)
+    assert no.status_code == 409 and no.json()["detail"]["key"] == "model_missing" and r.see()["options"]["decider"] == config.DECIDER["ref"]
+    assert r.option(False, decider=second)["status"] == "done"  # without descriptions it is not used
+
+
+def test_captions_of_earlier_versions_are_kept(captioned):
+    r = captioned.read()
+    run = engine.RUNS[r.id]
+    del run["options"]["decider"], run["options"]["similarity"]
+    for b in run["pages"][0]["blocks"]:
+        b.pop("caption_made", None)  # they did not tell which model had answered
+    del run["pages"][0]["compare"]["check"]
+    engine.save(run)
+    engine.load_all()
+    assert r.see()["options"]["similarity"] == r.see()["pages"][0]["compare"]["check"] == "image"  # not to be checked again
+    captioned.sought.clear()
+    assert _texts(r.option(False)) == ["", ""] and _texts(r.option(True)) == ["", "Una sede."] and not captioned.sought
+    assert _texts(r.option(True, decider=list(config.DECIDERS)[1])) == ["Una sede.", ""] and _texts(r.option(True, decider=config.DECIDER["ref"])) == ["", "Una sede."]
 
 
 def test_documented_variables():
     root = Path(__file__).parent.parent
     if not (root / "compose.yaml").exists():
         pytest.skip("only from the project folder")
-    text = (root / "compose.yaml").read_text("utf-8")
-    used = set(re.findall(r"\$\{([A-Z_]+)", text))
-    documented = set(re.findall(r"^# ([A-Z_]+)=", (root / ".env.example").read_text("utf-8"), re.M))
-    assert used == documented - {"COMPOSE_PROFILES"} and not any(v.startswith("BESTOCR") for v in used)
-    c, example = engine.config, (root / ".env.example").read_text("utf-8")
-    for name, every in (("LAYOUT_MODELS", c.layouts()), ("OCR_MODELS", c.ocr_models()), ("DESCRIPTION_MODELS", c.descriptors())):
-        assert f"\n# {name}={','.join(every)}\n" in example  # all the models, in the same order as the interface
+    used = dict(re.findall(r"\$\{([A-Z_]+):-([^}]*)\}", (root / "compose.yaml").read_text("utf-8")))
+    example = (root / ".env.example").read_text("utf-8")
+    active = dict(re.findall(r"^([A-Z_]+)=(.*)$", example, re.M))
+    assert set(used) == set(active) and not any(v.startswith("BESTOCR") for v in used)
+    assert not re.search(r"^#\s*[A-Z_]+=", example, re.M)  # it can be copied as it is
+    assert not any(v.endswith("_URL") for v in used)  # the server of a model is written in its list
+    lists = {"LAYOUT_MODELS": config.layouts, "OCR_MODELS": config.ocr_models, "DESCRIPTION_MODELS": config.descriptors,
+             "DECISION_MODELS": config.deciders, "SIMILARITY_MODELS": config.similarities}
+    assert {k: v for k, v in active.items() if k not in lists} == {k: v for k, v in used.items() if k not in lists}  # copying it changes nothing
+    for name, read in lists.items():
+        assert list(read(active[name]).items()) == list(read().items()) and not used[name]  # all the models, in the same order as the interface
+        # The two that Docker Model Runner cannot run show how a server is written.
+        assert set(re.findall(r"http://[a-z]+:\d+@[\w-]+", active[name])) == {f"{m['url']}@{m['id']}" for m in read().values() if m.get("engine") in ("structure", "jev")}
 
 
 def test_every_message_has_a_text():

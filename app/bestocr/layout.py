@@ -7,7 +7,7 @@ import cv2
 import httpx
 import numpy as np
 
-from . import config, dmr
+from . import config, servers
 from .messages import msg
 
 log = logging.getLogger("bestocr")
@@ -137,7 +137,7 @@ def load(model, progress=lambda percent: None):
                 path = _download(spec, progress)
                 _loaded.clear()
                 _loaded.update(id=spec["id"], detector=Detector(spec, path))
-            except dmr.Cancelled:
+            except servers.Cancelled:
                 raise
             except Exception as e:
                 log.warning("%s not available (%s): using the fallback model", spec["name"], e)

@@ -17,8 +17,9 @@ export async function request(url, options) {
   throw new Error(detail?.key ? message(detail) : t("http_error", {status: r.status}));
 }
 export const getJSON = async (url) => (await request(url)).json();
-export const postJSON = async (url, body) =>
-  (await request(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: body && JSON.stringify(body)})).json();
+const sendJSON = (method) => async (url, body) =>
+  (await request(url, {method, headers: {"Content-Type": "application/json"}, body: body && JSON.stringify(body)})).json();
+export const postJSON = sendJSON("POST"), putJSON = sendJSON("PUT");
 
 export async function copy(text) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text);

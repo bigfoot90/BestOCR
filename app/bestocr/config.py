@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+from collections import Counter
 from pathlib import Path
 
 import yaml
@@ -8,12 +9,10 @@ import yaml
 log = logging.getLogger("bestocr")
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"  # onnxruntime would send usage data to Microsoft. Read when it starts, so before any import of it
 DATA = Path(os.environ.get("DATA", "/data"))
-DMR_URL = os.environ.get("DMR_URL", "http://model-runner.docker.internal:12434").rstrip("/")
-STRUCTURE_URL = os.environ.get("STRUCTURE_URL", "http://structure:8001").rstrip("/")
+DMR_URL = "http://model-runner.docker.internal:12434"  # Docker Model Runner, for the models of the variables written without a server
 THREADS = int(os.environ.get("THREADS", "4"))
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "100"))
 MAX_PAGES = int(os.environ.get("MAX_PAGES", "200"))
-SIMILARITY = os.environ.get("SIMILARITY_METHOD", "image").strip().lower()  # image | ocr | jev
 LANGUAGES = {"it": "it-IT", "pl": "pl-PL"}  # document languages, the first one is the default
 SHEETS = {"A4": (210, 297), "A3": (297, 420), "A5": (148, 210), "letter": (216, 279), "legal": (216, 356)}  # mm, the first is the default
 SHEET = next(iter(SHEETS))
@@ -22,45 +21,130 @@ LOCALE = "it"  # language of the interface and of the texts added to exported do
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 _REGISTRY = yaml.safe_load((Path(__file__).parent / "models.yaml").read_text("utf-8"))
-DECIDER = dict(_REGISTRY["decider"])
-if _ref := os.environ.get("DECISION_MODEL"):
-    DECIDER.update(ref=_ref, name=_ref, size_gb=None)
+_HELPERS = [*_REGISTRY["deciders"], *_REGISTRY["descriptors"]]
+_FAMILIES = {m["id"] for group in ("models", "descriptors", "deciders", "similarities") for m in _REGISTRY[group] if m.get("ref")}
+JUDGE = "minicpm-ocr-jev"  # it can only tell whether two crops hold the same text
+PROBLEMS = []  # what cannot be used in the variables of the models, shown in the interface: [{"key", "args"}]
+
+
+def _problem(key, **args):
+    log.warning("%s %s", key, args)
+    if {"key": key, "args": args} not in PROBLEMS:
+        PROBLEMS.append({"key": key, "args": args})
+
+
+def shown(url):
+    """An address without the user name and the password it may hold."""
+    return re.sub(r"(?<=://)[^/@]*@", "", url)
+
+
+def plain(ref):
+    """A reference as it can be compared, without the site it comes from."""
+    return re.sub(r"^((index\.)?docker\.io|hf\.co|huggingface\.co)/", "", ref.lower())
+
+
+def short(ref):
+    return re.sub(r"[^a-z0-9]+", "-", ref.lower()).strip("-")
+
+
+def family(name):
+    """Short name of the known model that this is a version of, or None. The longest one: a MiniCPM-OCR Jev is not a MiniCPM-OCR."""
+    return max((i for i in _FAMILIES if i in short(name)), key=len, default=None)
 
 
 def _listed(value):
     return list(dict.fromkeys(v.strip() for v in value.split(",") if v.strip()))
 
 
-def _unknown(ref):
-    """What can be said of a model that is not in the registry."""
-    return {"ref": ref, "name": ref.removeprefix("ai/").removeprefix("hf.co/"), "size_gb": None}
-
-
-def ocr_models(value=""):
-    """Models that read the text {id: spec}. value: short names of the registry or DMR references, separated by commas, in place of the whole registry."""
-    known, out = _REGISTRY["models"], {}
-    for v in _listed(value) or [m["id"] for m in known]:
-        name = v.lower()
-        spec = next((m for m in known if name in (m["id"], m.get("ref", "").lower())), None)
-        if not spec:  # another version of a known model is asked in the same way
-            family = next((m for m in known if m.get("ref") and m["id"] in name), _REGISTRY["unlisted"])
-            spec = {**family, **_unknown(v), "id": re.sub(r"[^a-z0-9]+", "-", name).strip("-")}
-        out[spec["id"]] = spec
+def _entries(variable, value):
+    """[(address or None, model)] of a list such as "model,http://server:8000@model"."""
+    out = []
+    for v in _listed(value):
+        url, model = re.fullmatch(r"(?:(.*)@)?((?!sha256:)[^@]*(?:@sha256:.*)?)", v).groups()  # the last @, but not that of a digest
+        if url:
+            url = (url if "://" in url else "http://" + url).rstrip("/").removesuffix("/v1")
+        if not model or "://" in model or url and not re.match(r"https?://[^/@]+", shown(url)):
+            _problem("entry_not_valid", variable=variable, entry=shown(v) if v.count("@") > 1 else v)
+        else:
+            out.append((url or None, model))
     return out
 
 
+def _find(models, name):
+    return next((m for m in models if name.lower() == m["id"] or plain(name) in (plain(m.get("ref", "")), plain(m.get("hf", "")))), None)
+
+
+def _models(variable, value, known, other):
+    """Models of a variable {short name: spec}. known: those of the registry, all of them when the value is empty. other(name): settings of a
+    model that is not among them, or None if it cannot do this job.
+
+    In a spec url is the server and model what to ask it for. ref is the name in the results, which tells the server too when the same model
+    is on more than one.
+    """
+    found = {}
+    for url, name in _entries(variable, value) or [(None, m["id"]) for m in known]:
+        spec = _find(known, name)
+        if not spec:
+            if (settings := other(name)) is None:
+                _problem("model_not_suitable", variable=variable, model=name)
+                continue
+            spec = {"id": short(name), "ref": name, "name": name.removeprefix("ai/").removeprefix("hf.co/"), "size_gb": None, **settings}
+        if spec.get("ref") or spec["engine"] == "structure":  # the others run inside the app
+            spec = {**spec, "url": url or spec.get("url") or DMR_URL, "model": spec.get("ref")}
+        found.setdefault((spec["id"], spec.get("url")), (url, spec))
+    out, times = {}, Counter(i for i, _ in found)
+    for url, spec in found.values():
+        if url and times[spec["id"]] > 1:
+            host = shown(url).split("://")[1]
+            spec = {**spec, "id": f"{spec['id']}-{short(host)}", "name": f"{spec['name']} ({host})", "ref": spec.get("ref") and f"{spec['ref']}@{host}"}
+        out[spec["id"]] = spec
+    return out or _models(variable, "", known, other)
+
+
+def _settings(spec):
+    """What a version of a known model takes from it."""
+    return {k: v for k, v in spec.items() if k not in ("id", "ref", "hf", "name", "size_gb")}
+
+
+def ocr_models(value=""):
+    """Models that read the text {short name: spec}."""
+    def other(name):
+        same = family(name)  # another version of a known model is asked in the same way
+        return None if same == JUDGE else _settings(next((m for m in _REGISTRY["models"] if m["id"] == same), _REGISTRY["unlisted"]))
+    return _models("OCR_MODELS", value, _REGISTRY["models"], other)
+
+
+def _helpers(variable, value, job):
+    """Models that describe the pictures or decide {reference: spec}."""
+    common = _REGISTRY[job]
+    other = lambda name: None if family(name) == JUDGE else {**common, **(_find(_HELPERS, name) or {})}
+    return {m["ref"]: m for m in _models(variable, value, [{**common, **m} for m in _REGISTRY[job + "s"]], other).values()}
+
+
 def descriptors(value=""):
-    """Models that can describe pictures {reference: spec}. value: references separated by commas, in place of those of the registry."""
-    known = {d["ref"]: d for d in _REGISTRY["descriptors"]}
-    return {r: {**_REGISTRY["descriptor"], **known.get(r, _unknown(r)), "id": f"descriptor-{i}"} for i, r in enumerate(_listed(value) or known)}
+    """Models that can describe pictures."""
+    return _helpers("DESCRIPTION_MODELS", value, "descriptor")
+
+
+def deciders(value=""):
+    """Decision models that can tell which text is the caption of a picture."""
+    return _helpers("DECISION_MODELS", value, "decider")
+
+
+def similarities(value=""):
+    """Ways to check the words {short name: spec}."""
+    known = [{**_REGISTRY["decider"], **m} if m["engine"] == "chat" else m for m in _REGISTRY["similarities"]]
+    other = lambda name: _settings(_find(known, JUDGE)) if family(name) == JUDGE else {**_REGISTRY["decider"], **(_find(_HELPERS, name) or {})}
+    return _models("SIMILARITY_MODELS", value, known, other)
 
 
 def layouts(value=""):
-    """Models that find the boxes {id: spec}. value: names of the registry separated by commas, in place of the whole registry."""
+    """Models that find the boxes {id: spec}, inside the app. value: names of the registry separated by commas, in place of the whole registry."""
     known = {m["id"]: m for m in _REGISTRY["layouts"]}
     asked = [v.lower() for v in _listed(value)]
-    if unknown := [v for v in asked if v not in known]:
-        log.warning("LAYOUT_MODELS: %s ignored. The names are %s", ", ".join(unknown), ", ".join(known))
+    for v in asked:
+        if v not in known:
+            _problem("layout_not_known", variable="LAYOUT_MODELS", model=v, names=", ".join(known))
     return {v: known[v] for v in asked if v in known} or known
 
 
@@ -73,9 +157,15 @@ ORDERED = {m["name"] for m in _REGISTRY["layouts"] if m.get("ordered")}  # layou
 LAYOUTS = layouts(os.environ.get("LAYOUT_MODELS", ""))
 MODELS = ocr_models(os.environ.get("OCR_MODELS", ""))
 DESCRIPTORS = descriptors(os.environ.get("DESCRIPTION_MODELS", ""))
-DESCRIPTOR = next(iter(DESCRIPTORS.values()))  # initial value in the interface
-# The model that judges the text with SIMILARITY_METHOD=jev: the decision model, or the one made for OCR.
-JUDGE = {**_REGISTRY["judge"], "url": os.environ.get("SIMILARITY_URL", _REGISTRY["judge"]["url"]).rstrip("/")} if os.environ.get("SIMILARITY_MODEL", "").strip() else None
+DECIDERS = deciders(os.environ.get("DECISION_MODELS", ""))
+SIMILARITIES = similarities(os.environ.get("SIMILARITY_MODELS", ""))
+DESCRIPTOR, DECIDER, SIMILARITY = (next(iter(models.values())) for models in (DESCRIPTORS, DECIDERS, SIMILARITIES))  # initial values in the interface
+
+
+def lists():
+    """The models of the servers, by the job they are listed for."""
+    return {"models": MODELS, "descriptors": DESCRIPTORS, "deciders": DECIDERS, "similarities": SIMILARITIES}
+
 
 # Kinds of content, in the order of the legend: box colour and internal types. Names are in the locale files.
 GROUPS = {

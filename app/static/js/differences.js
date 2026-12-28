@@ -118,8 +118,8 @@ export function excerpt(list, around = 3) {
   return out;
 }
 
-/** Changes when a run ends or its check is done again: the words added by the model are known only then. */
-export const versionsKey = (runs) => runs.map((r) => [r.id, active(r), r.metrics?.extra, r.metrics?.fidelity]).join();
+/** Changes when a run ends or its check is done again, because the words added by the model are known only then, and with the descriptions on show. */
+export const versionsKey = (runs) => runs.map((r) => [r.id, active(r), r.metrics?.extra, r.metrics?.fidelity, r.metrics?.described, r.options.descriptor]).join();
 
 const cache = new Map();
 /** Blocks of a page that the runs read differently. */

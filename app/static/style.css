@@ -139,7 +139,7 @@ button svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke
 .page .written{padding:5cqw 6cqw;font-size:max(1.7cqw,11px);line-height:1.5}.written>*+*{margin-top:.8em!important}.written :is(h1,h2,h3,h4){margin:0;font-weight:700;line-height:1.25}.written h1{font-size:1.5em}.written h2{font-size:1.25em}.written :is(h3,h4){font-size:1.08em}.written :is(h1,h2,h3,h4):not(:first-child){margin-top:1.3em!important}
 .written :is(ul,ol){margin:0;padding-left:1.8em}.written tr{height:auto}.written th{background:#f1f3f5}.written blockquote{margin:0;background:#f1f3f5;color:#333;font-size:.94em;padding:.6em .8em}.written blockquote>*+*{margin-top:.5em!important}.written blockquote table{background:#fff}.written pre{white-space:pre-wrap}
 .page .marker{display:inline-block;text-indent:0;white-space:pre}.page .marker::after{content:" "}
-.doc-block.selected{outline:2px solid #2456c7;outline-offset:3px}.empty{padding:2em}
+.page [data-id].selected{outline:2px solid #2456c7;outline-offset:3px}.empty{padding:2em}
 
 #pane-verify>p,#pane-verify section>p,#pane-compare>p,#compare-models p,#compare-metrics p{margin:0 0 8px;color:var(--muted);max-width:90ch}.checks{display:flex;align-items:center;flex-wrap:wrap;gap:6px 24px;margin-bottom:12px}.checks .legend{align-items:center;flex-wrap:wrap}#pane-verify section{padding-bottom:18px}#pane-verify section+section{border-top:1px solid var(--line);padding-top:14px}#pane-verify h3{font-size:1em;margin:0 0 6px}
 .verdict{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;margin:2px 0 12px}.verdict strong{font-size:2em;line-height:1.1;font-variant-numeric:tabular-nums}.verdict div{flex:1 1 300px}.verdict p{margin:0;color:var(--muted)}

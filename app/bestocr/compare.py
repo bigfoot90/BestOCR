@@ -1,7 +1,7 @@
 """Comparison between the image of the rebuilt page and the deskewed original, over the whole page.
 
-It looks for the pieces of the original that were left out. Nothing is read again, unless SIMILARITY_METHOD=ocr: in that case
-both images also go through PP-OCRv6 and the two readings are compared.
+It looks for the pieces of the original that were left out. Nothing is read again, unless the words have to be checked too: PP-OCRv6 can
+read both images, to compare the two readings, or a decision model can give its opinion on each box.
 Descriptions and transcriptions added by the app are left out of the compared page.
 """
 import copy
@@ -14,10 +14,12 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 from rapidfuzz.distance import Levenshtein
 
-from . import additions, config, export, layout, missing, recon, similarity, verify
+from . import additions, config, export, layout, missing, recon, verify
 
 NOT_READ = config.VISUAL | {"formula"}  # crops identical to the original, or content PP-OCR cannot read
 BULLETS = re.compile("[•◦∘⚬∙▪▫■□●○。·]")  # PP-OCRv6 often misses or confuses bullet symbols, so they are left out of the comparison
+IMAGE = {"id": "image", "engine": "image"}  # no check of the words
+SAME = 0.4  # threshold of the opinions in the results of earlier versions
 RED, BLUE = (44, 0, 240), (200, 90, 20)
 
 
@@ -249,8 +251,8 @@ def _read(orig, made, shown, boxes, lines):
     return dist, chars, diffs
 
 
-def compare_page(page, rdir, hidden=(), judge=None):
-    """Compares a page, saves the images and returns the measures. judge: opinion of the decision model on the boxes."""
+def compare_page(page, rdir, hidden=(), check=IMAGE, judge=None):
+    """Compares a page, saves the images and returns the measures. check: how the words are checked. judge: gives the opinion of its model, if it is a decision model and it is ready."""
     p = strip(page)
     shown = [b for b in p["blocks"] if b["type"] not in hidden]
     if p["blocks"] and not shown:  # a page without boxes is compared: everything on it is missing
@@ -267,12 +269,12 @@ def compare_page(page, rdir, hidden=(), judge=None):
             x, y, x2, y2 = (max(0, int(v)) for v in boxes.pop(b["id"], (0, 0, 0, 0)))
             made[y:y2, x:x2] = 255
     dist, chars, diffs = 0, 0, []
-    if config.SIMILARITY == "ocr":  # the reading of the original made at the start still holds
+    if check["engine"] == "ocr":  # the reading of the original made at the start still holds
         dist, chars, diffs = _read(orig, made, shown, boxes, page.get("lines") or layout.ocr_lines(orig))
-    judged = lambda kind: kind not in (config.VISUAL if config.JUDGE else NOT_READ)  # the model made for OCR knows formulas too
+    judged = lambda kind: kind not in (config.VISUAL if check["engine"] == "jev" else NOT_READ)  # the model made for OCR knows formulas too
     text = [b for b in shown if judged(b["type"]) and (b["text"] or b.get("table"))]
     if judge:  # opinions already given stay valid: only the boxes looked at change
-        known = page.setdefault("judged", {})
+        known = page.setdefault("opinions", {}).setdefault(check["ref"], {})
         known.update(judge(orig, made, [b for b in text if b["id"] not in known], boxes))
     ib = verify.ink(made)
     pieces, found = missing.find(ia, ib, p["blocks"], boxes, page["dpi"], hidden,
@@ -281,11 +283,12 @@ def compare_page(page, rdir, hidden=(), judge=None):
     rows = np.flatnonzero(ib.any(axis=1))
     h = max(ia.shape[0], int(rows[-1]) + 3 * pad if len(rows) else 0)
     out = {"dist": dist, "chars": chars, "text": round(max(0, 1 - dist / chars), 4) if chars else None, "found": found, "missing": pieces,
-           "layout": layout_similarity(ia, ib[:h]), "diffs": [{k: d[k] for k in ("block", "orig", "res")} for d in diffs]}
+           "layout": layout_similarity(ia, ib[:h]), "diffs": [{k: d[k] for k in ("block", "orig", "res")} for d in diffs],
+           "check": check["id"] if judge or check["engine"] in ("image", "ocr") else None}  # None: the model was not there
     # One number for the page: how much of the content is there, and how close it is to its place.
     out["fidelity"] = round(found * (1 if out["layout"] is None else out["layout"]), 4) if found is not None else None
     if judge:
-        out["judged"] = {b["id"]: known[b["id"]] for b in text if b["id"] in known}
+        out.update(judged={b["id"]: known[b["id"]] for b in text if b["id"] in known}, judge=check["name"], same=check["same"])
     full = lambda m: np.vstack([m, np.zeros((h - m.shape[0], m.shape[1]), bool)]) if m.shape[0] < h else m[:h]
     ma, mb = full(ia), full(ib)
     w = min(ma.shape[1], mb.shape[1])
@@ -312,7 +315,7 @@ def summary(pages):
     mean = lambda values: round(sum(values) / len(values), 4) if values else None
     given = lambda key: [c[key] for c in done if c.get(key) is not None]
     chars = sum(c["chars"] for c in done)
-    votes = [v >= similarity.threshold() for c in done for v in c.get("judged", {}).values()]
+    votes = [v >= c.get("same", SAME) for c in done for v in c.get("judged", {}).values()]
     pieces = [m for c in done for m in c.get("missing") or []]
     return {"fidelity": mean(given("fidelity")), "found": mean(given("found")), "missing": sum("found" in m for m in pieces) if done else None,
             "extra": sum("extra" in m for m in pieces) if done else None, "layout_sim": mean(given("layout")),
