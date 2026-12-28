@@ -1,0 +1,80 @@
+[Documentation](README.md)
+
+# Models
+
+| Model | Kind | Engine | Origin |
+|---|---|---|---|
+| PaddleOCR-VL 1.8 (default) | vision | DMR | official PaddlePaddle GGUF |
+| Xiaomi-OCR-0 | vision | DMR | third-party GGUF, not verified by Xiaomi |
+| GLM-OCR | vision | DMR | Docker `ai/` catalog |
+| MiniCPM-OCR 1.0 | vision | DMR | official OpenBMB GGUF |
+| PP-StructureV3 | pipeline | `structure` container, PaddlePaddle | PaddleOCR 3.8 |
+| Qwen3-VL 2B and 4B | descriptions; the 2B also captions | DMR | Docker `ai/` catalog |
+| PP-DocLayoutV4 and the other [layout models](#layout-models) | boxes | onnxruntime, inside the app | Hugging Face |
+| Jev-Vision 2B | captions, similarity | DMR | third-party GGUF |
+| MiniCPM-OCR Jev | similarity | `jev` container, llama.cpp | official OpenBMB GGUF |
+| PP-OCRv6 small | quick reading, similarity | onnxruntime, inside the app | included in the image |
+
+To offer other models, or fewer, change the [lists](configuration.md#choosing-the-models).
+
+## Vision and pipeline models
+
+| | Vision | Pipeline |
+|---|---|---|
+| Boxes | from the layout model you choose | the same |
+| Reads | one box at a time | the page, with the same boxes |
+| Descriptions of pictures, stamps and signatures | by a separate model, if you want them | the same |
+
+What a vision model writes is taken as it is. What it left out or added by itself is shown in **Verifica**, and where it differs from the other models in **Altri modelli**.
+
+The descriptions come from a separate model because the vision models are made to transcribe. Asked in English to describe a photo, a stamp and a signature, they answered like this:
+
+| | Photo of a cat | Red stamp | Signature |
+|---|---|---|---|
+| PaddleOCR-VL 1.8 | nothing | only its words, two letters wrong | "whm" |
+| Xiaomi-OCR-0 | right | a person with a white shirt: invented | "m" |
+| GLM-OCR | right | only its words, two letters wrong | "a blue underline" |
+| MiniCPM-OCR 1.0 | right | right | right |
+
+MiniCPM-OCR was the only one right on all three, but with the request in Italian that the app uses it copied the example given in it instead of describing the photo.
+
+In the faithful mode they read one box at a time, as in the pipelines published by their authors, because from a whole page no position, picture, stamp or signature comes back. The [content mode](using-the-app.md#the-two-modes) reads whole pages.
+
+## Layout models
+
+The layout model finds the boxes and their kinds. It works once for each document, before the recognition, and is the same whatever model reads the text. If you change the OCR model in the second step the boxes stay as they are, with your corrections, and the comparison uses the same ones for every model.
+
+| Name for `LAYOUT_MODELS` | Model | Boxes found | Ink in the right box | Time | Charts and stamps | Reading order | Download |
+|---|---|---|---|---|---|---|---|
+| `pp-doclayoutv4` (default) | PP-DocLayoutV4 | **0.86** | **97%** | 0.8 s | yes | yes | 137 MB |
+| `pp-doclayoutv3` | PP-DocLayoutV3 | 0.84 | 96% | 1.1 s | yes | yes | 131 MB |
+| `pp-doclayoutv2` | PP-DocLayoutV2 | 0.84 | 95% | 0.9 s | yes | yes | 214 MB |
+| `pp-doclayout-plus-l` | PP-DocLayout_plus-L | 0.82 | 94% | 0.8 s | yes | no | 130 MB |
+| `doclayout-yolo` | DocLayout-YOLO | 0.82 | 94% | 0.9 s | no | no | 75 MB |
+| `docling-heron` | Docling Heron | 0.81 | 96% | 0.9 s | no | no | 171 MB |
+| `docling-heron-101` | Docling Heron 101 | 0.81 | 95% | 1.2 s | no | no | 307 MB |
+| `docling-egret-m` | Docling Egret M | 0.79 | 94% | **0.4 s** | no | no | 79 MB |
+| `tinylens-base` | Tinylens Base | 0.78 | 92% | 0.7 s | no | no | 84 MB |
+| `tinylens-small` | Tinylens Small | 0.76 | 92% | **0.4 s** | no | no | 46 MB |
+
+- **Boxes found** is the F1 score, from 0 to 1: how many of the boxes drawn by hand are found, and how many of those found are right. **Ink in the right box** is the share of the page content that ends in a box of its kind (text, table, formula or picture), however the text is divided: it is the one that matters most for not losing anything.
+- They were measured with this app on 48 pages in English picked at random from [OmniDocBench](https://huggingface.co/datasets/opendatalab/OmniDocBench): books, articles, newspapers, slides, exam papers. Differences of one or two hundredths mean little on so few pages. The time is for one page on 4 cores, on another computer than yours.
+- **Charts and stamps**: a model without these classes calls charts images. Stamps are recognised anyway by their shape and colour, with rules of the app, which also find the signatures: no model has a class for them.
+- **Reading order**: without one from the model, the app takes it from the position of the boxes and columns.
+- **Licences**: Apache 2.0, as declared by those who publish them. The file of DocLayout-YOLO also names AGPL-3.0 in its metadata: check it before distributing it.
+- **Origin**: the files come from the authors, except those of DocLayout-YOLO, Heron 101 and Egret M, converted to ONNX by others.
+
+Not in the list, among those we looked at: PP-DocLayout-M and S are faster, but on the same pages about a quarter of the content ended in no box or in one of the wrong kind; Surya has weights for non-commercial use only; docforensics-layout, which has a class for signatures, is AGPL-3.0 or commercial. To add one, see the comments in `app/bestocr/models.yaml`.
+
+Formulas are located by all of them, and the chosen OCR model transcribes them to LaTeX. If the transcription fails or is incomplete, the formula stays in the document as an image. PP-StructureV3 uses the same boxes and reads formulas too, because here it runs on the PaddlePaddle engine: its documentation asks to disable them only with the onnxruntime engine.
+
+## Decision models and Docker Model Runner
+
+llama.cpp serves decision models on a dedicated endpoint, `/v1/systemone`. DMR does not forward it: version 1.2.11 answers 404, and the route is not in the code as of 23 December 2026. For this reason the app queries Jev-Vision through the chat endpoint and reads the probability of each answer. MiniCPM-OCR Jev works only with that endpoint, so it runs outside DMR, in the container `jev` (see [The two JEV models](verification.md#the-two-jev-models)).
+
+To follow:
+
+- [docker/model-runner #1076, *Decision Models Support*](https://github.com/docker/model-runner/issues/1076): the request for DMR. It was closed as completed on 1 October 2026, but with no linked PR and without the endpoint in the code.
+- [ggml-org/llama.cpp #29818](https://github.com/ggml-org/llama.cpp/pull/29818): the PR that brought the endpoint to llama.cpp, merged on 2 October 2026.
+
+To check whether it has arrived after a DMR update: `curl -i -X POST http://localhost:12434/engines/llama.cpp/v1/systemone`. As long as it answers 404, it is not there.
