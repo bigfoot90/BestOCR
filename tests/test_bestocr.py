@@ -1515,10 +1515,7 @@ def server(monkeypatch):
             ref = next(iter(seen.models))
             say(ref, "download_progress", data={"progress": {"mmproj": {"done": 100, "total": 100}, "model": {"done": 50, "total": 300}}})
             time.sleep(0.3)
-            if seen.stops:
-                seen.models.clear()
-            else:
-                seen.models[ref] = "unloaded"
+            seen.models[ref] = "incomplete" if seen.stops else "unloaded"
             say(ref, "download_failed" if seen.stops else "download_finished")
 
         def do_POST(self):
@@ -1591,6 +1588,7 @@ LISTED = lambda *ids, by="vllm": {"/v1/models": {"data": [{"id": i, "owned_by": 
     ({"/models": {"data": []}, "/props": {"role": "router"}}, "glm-ocr", "router", None),
     ({"/models": {"data": [{"id": "ggml-org/GLM-OCR-GGUF:Q8_0", "status": {"value": "unloaded"}}]}}, "glm-ocr", "router", "ggml-org/GLM-OCR-GGUF:Q8_0"),  # not from Docker Hub
     ({"/models": {"data": [{"id": "ggml-org/GLM-OCR-GGUF:Q8_0", "status": {"value": "downloading"}}]}}, "glm-ocr", "router", None),
+    ({"/models": {"data": [{"id": "ggml-org/GLM-OCR-GGUF:Q8_0", "status": {"value": "incomplete"}}]}}, "glm-ocr", "router", None),  # its download stopped halfway
     ({"/models": {"data": [{"id": "a/PaddleOCR-VL-GGUF:Q4", "status": {"value": "unloaded"}}, {"id": "PaddleOCR-VL-1.8", "status": {"value": "loaded"}}]}}, "paddleocr-vl", "router", "PaddleOCR-VL-1.8"),
     ({"/models": {"data": [{"id": "PaddlePaddle/PaddleOCR-VL-1.8-GGUF:F16", "status": {"value": "loaded"}}]}}, "paddleocr-vl", "router", "PaddlePaddle/PaddleOCR-VL-1.8-GGUF:F16"),
     (LISTED("PaddlePaddle/PaddleOCR-VL-1.8"), "paddleocr-vl", "other", "PaddlePaddle/PaddleOCR-VL-1.8"),

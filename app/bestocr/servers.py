@@ -124,7 +124,7 @@ def _same(asked, name):
 
 def find(spec, seen):
     """Name of a model on its server, or None if it is not there."""
-    ready = [n for n, state in seen.models.items() if state != "downloading"]
+    ready = [n for n, state in seen.models.items() if state not in ("downloading", "incomplete")]  # incomplete: its download stopped halfway
     if seen.kind == "dmr":
         return spec["model"] if _tagged(spec["model"]) in map(_tagged, ready) else None
     if name := next((n for n in ready if any(_same(r, n) for r in (spec["model"], spec.get("hf")) if r)), None):
