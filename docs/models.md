@@ -74,10 +74,10 @@ PP-StructureV3 is a chain of small models, and the one for the formulas can be c
 
 | Name for `FORMULA_MODELS` | Model | Formulas right | Time for each formula | Download |
 |---|---|---|---|---|
-| `pp-formulanet-plus-s` (default) | PP-FormulaNet_plus-S | 9 of 12 | 1.2 s | 250 MB |
+| `pp-formulanet-s` (default) | PP-FormulaNet-S | **11 of 12** | **0.7 s** | 230 MB |
+| `pp-formulanet-plus-s` | PP-FormulaNet_plus-S | 9 of 12 | 1.2 s | 250 MB |
 | `pp-formulanet-plus-m` | PP-FormulaNet_plus-M | 10 of 12 | 1.9 s | 600 MB |
 | `pp-formulanet-plus-l` | PP-FormulaNet_plus-L | 10 of 12 | 8.5 s | 700 MB |
-| `pp-formulanet-s` | PP-FormulaNet-S | **11 of 12** | **0.7 s** | 230 MB |
 | `pp-formulanet-l` | PP-FormulaNet-L | **11 of 12** | 8.0 s | 700 MB |
 | `unimernet` | UniMERNet | **11 of 12** | 3.4 s | 1.6 GB |
 
@@ -93,6 +93,17 @@ Changing it and confirming again reads only the formulas. In **Altri modelli** P
 ## Decision models and Docker Model Runner
 
 llama.cpp serves decision models on a dedicated endpoint, `/v1/systemone`. DMR does not forward it: version 1.2.11 answers 404, and the route is not in the code as of 23 December 2026. For this reason the app queries Jev-Vision through the chat endpoint and reads the probability of each answer. MiniCPM-OCR Jev works only with that endpoint, so it runs outside DMR, in the container `jev` (see [The two JEV models](verification.md#the-two-jev-models)).
+
+The same container can run Jev-Vision as well, so that both decision models are out of DMR:
+
+```
+DECISION_MODELS=http://jev:8002@hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
+SIMILARITY_MODELS=image,http://jev:8002@minicpm-ocr-jev
+```
+
+- They take turns: about 3.3 GB of RAM, whichever is working. The app uses them in two different moments, for the captions and for the check, so each is loaded once, in about 5 seconds.
+- With `--models-max 2` in the command of the container they stay loaded together: 6.4 GB. It only saves those seconds.
+- The answers are as good as with DMR, no better. Asked through `/v1/systemone`, with a file made for it (`nikolaus714/Jev-Vision-2B-GGUF`), Jev-Vision found 49 captions out of 52, and 50 through the chat. On altered texts it found 30 of 42 through that endpoint, against the 41 of MiniCPM-OCR Jev. So the app goes on asking it through the chat, and DMR stays the default.
 
 To follow:
 
