@@ -49,27 +49,24 @@ services:
     volumes:
       - jev:/cache
 
-  # A llama.cpp server with Qwen3-VL, for the descriptions. It works on the processor only: this image has no Vulkan nor CUDA, and
-  # "--device none" keeps the vision projector there too. So Docker Model Runner can use a graphics card that cannot run this model.
-  # The model and its projector are downloaded at the first start.
-  descriptions:
+  # A llama.cpp server for the models written as http://llama-cpu:8003@model, such as Qwen3-VL. It works on the processor only: this image
+  # has no Vulkan nor CUDA, and "--device none" makes sure of it. So Docker Model Runner can use a graphics card that cannot run them all.
+  # As "jev" it starts empty: a model is downloaded when you ask for it, loaded by the first question, one at a time, and leaves the
+  # memory when it is not used.
+  llama-cpu:
     image: ghcr.io/ggml-org/llama.cpp:server
     restart: unless-stopped
-    command: ["-hf", "${DESCRIPTION_MODEL:-Qwen/Qwen3-VL-2B-Instruct-GGUF:Q4_K_M}", "--device", "none", "--cache-ram", "0", "--ctx-size", "8192", "--parallel", "1", "--threads", "${THREADS:-4}", "--threads-batch", "${THREADS:-4}", "--host", "0.0.0.0", "--port", "8003"]
+    command: ["--device", "none", "--models-max", "1", "--sleep-idle-seconds", "60", "--cache-ram", "0", "--ctx-size", "8192", "--parallel", "1", "--threads", "${THREADS:-4}", "--host", "0.0.0.0", "--port", "8003"]
     healthcheck:  # the one of the image looks at port 8080
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8003/health"]
-      interval: 30s
-      timeout: 5s
-      start_period: 5m
-      retries: 3
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8003/health"]
     environment:
       LLAMA_CACHE: /cache
       HF_HOME: /cache
     volumes:
-      - descriptions:/cache
+      - llama-cpu:/cache
 
 volumes:
   data:
   paddlex:
-  descriptions:
+  llama-cpu:
   jev:

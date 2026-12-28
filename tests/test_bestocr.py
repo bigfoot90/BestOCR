@@ -1556,9 +1556,9 @@ def test_the_server_of_each_model(monkeypatch):
     assert config.similarities()["minicpm-ocr-jev"]["url"] == "http://jev:8002" and "url" not in config.similarities()["image"]
     assert config.ocr_models("gpu:8001/@pp-structurev3")["pp-structurev3"]["url"] == "http://gpu:8001"
     # The same model on two servers can be told apart, also in the results.
-    assert {m["url"] for m in (config.DESCRIPTOR, config.deciders()[qwen])} == {"http://descriptions:8003"}
+    assert {m["url"] for m in (config.DESCRIPTOR, config.deciders()[qwen])} == {"http://llama-cpu:8003"}
     two = config.descriptors(f"qwen3-vl-2b,http://gpu.lan:8000/v1/@{qwen},http://gpu.lan:8000@{qwen}")
-    assert where(two) == [("qwen3-vl-2b", "http://descriptions:8003", qwen, "Qwen3-VL 2B"), ("qwen3-vl-2b-gpu-lan-8000", "http://gpu.lan:8000", qwen, "Qwen3-VL 2B (gpu.lan:8000)")]
+    assert where(two) == [("qwen3-vl-2b", "http://llama-cpu:8003", qwen, "Qwen3-VL 2B"), ("qwen3-vl-2b-gpu-lan-8000", "http://gpu.lan:8000", qwen, "Qwen3-VL 2B (gpu.lan:8000)")]
     assert list(two) == [qwen, qwen + "@gpu.lan:8000"]
     # A version of a known model is asked in the same way wherever it is, a digest is not a server, a password is not shown.
     other = config.ocr_models("https://me:secret@gpu.lan@PaddlePaddle/PaddleOCR-VL-1.8,http://gpu.lan@ai/some@sha256:ab12,ai/some@sha256:ab12").values()
@@ -1569,16 +1569,17 @@ def test_the_server_of_each_model(monkeypatch):
     assert [p["key"] for p in config.PROBLEMS] == ["entry_not_valid"] * 3 + ["model_not_suitable"] and "secret" not in str(config.PROBLEMS)
 
 
-def test_descriptions_have_their_own_server(server):
-    """The container starts with its model, whose name is not the one of Docker Hub, and has nothing to download."""
-    server.pages = LISTED("Qwen/Qwen3-VL-2B-Instruct-GGUF:Q4_K_M", by="llamacpp")
-    for spec in (config.DESCRIPTOR, config.deciders()[config.DESCRIPTOR["ref"]]):
-        assert spec["url"] == "http://descriptions:8003"
+def test_one_server_for_several_models(server):
+    """The container "llama-cpu" has the models under the names of Hugging Face, and loads the one that each request asks for."""
+    server.models = {"unsloth/Qwen3-VL-2B-Instruct-GGUF:UD-Q4_K_XL": "unloaded", "unsloth/Qwen3-VL-4B-Instruct-GGUF:UD-Q4_K_XL": "unloaded"}
+    small, large = config.DESCRIPTORS.values()
+    for spec in (small, large, config.deciders()[small["ref"]]):
+        assert spec["url"] == "http://llama-cpu:8003"
         spec = {**spec, "url": server.url}
         assert servers.ready(spec) and servers.prepare(spec) is None  # context and threads are in the command of the container
         assert llm.chat(spec, np.zeros((300, 300, 3), np.uint8), "Describe it")["text"] == "testo"
         path, body = server.asked[-1]
-        assert path == "/v1/chat/completions" and body["model"] == "Qwen/Qwen3-VL-2B-Instruct-GGUF:Q4_K_M"
+        assert path == "/v1/chat/completions" and body["model"] == spec["hf"]
 
 
 LISTED = lambda *ids, by="vllm": {"/v1/models": {"data": [{"id": i, "owned_by": by} for i in ids]}}
@@ -1854,7 +1855,7 @@ def test_documented_variables():
     for name, read in lists.items():
         assert list(read(active[name]).items()) == list(read().items()) and not used[name]  # all the models, in the same order as the interface
         # Those that have their own container show how a server is written.
-        assert set(re.findall(r"http://[a-z]+:\d+@[\w-]+", active[name])) == {f"{m['url']}@{m['id']}" for m in read().values() if "engine" in m and m.get("url", config.DMR_URL) != config.DMR_URL}
+        assert set(re.findall(r"http://[a-z-]+:\d+@[\w-]+", active[name])) == {f"{m['url']}@{m['id']}" for m in read().values() if "engine" in m and m.get("url", config.DMR_URL) != config.DMR_URL}
 
 
 def test_every_message_has_a_text():
