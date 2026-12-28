@@ -125,11 +125,13 @@ If DMR refuses the automatic call, the app goes on and shows a warning with the 
 
 ## DPI
 
-The initial value is 150. Higher DPI help with small print. Scans are never enlarged, so the interface only shows the options that are useful for the uploaded file:
+The initial value is 150, and the options are 100, 150, 200, 300, 400 and 600. Higher DPI help with small print. Scans are never enlarged, so the interface only shows the options that are useful for the uploaded file:
 
 - **PNG and JPG**: the resolution written in the file is used. If it is missing, or is a placeholder such as 72 or 96, it is estimated from the chosen sheet size.
 - **Scanned PDFs**: the image inside each page is measured, and the most detailed one counts.
 - **PDFs with visible text or no large image**: all options stay, because they have no resolution of their own.
+
+A scan at 1200 or 2400 DPI is accepted, and is reduced to the chosen value while it is opened: an A4 page at 2400 DPI has 557 million pixels, and nothing in the text needs them. At 400 or 600 DPI the vision models are much slower, because they receive larger crops.
 
 ## Document language
 

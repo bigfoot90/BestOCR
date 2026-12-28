@@ -53,12 +53,14 @@ The page is prepared once, and every following step uses the same image.
 
 The words come from the chosen model; how they look is measured on the page, so it does not change with the model.
 
-- **Bold and italic** are decided word by word, comparing stroke width and slant with the same word set in type.
+- **Bold and italic**: each word is compared with the same word set in type, for its slant and for the ink it has. Worn or blurred scans make every stroke thicker, and a page can be mostly in bold, so the regular and the bold weight are looked for together, among all the words of the page. A short word differs from its neighbours only if the measure is clear.
+- **Underlined words** are found from the line under them, which is taken out before measuring the weight. The edge of a frame, longer than the text, is not an underline.
+- **Size** comes from the width of the words, row by row: a title and its subtitle can be in the same box. All this is measured at 200 DPI at most, whatever the DPI chosen for the reading.
 - **Paragraphs**: a line ends a paragraph if the first word of the next one would have fitted on it. Alignment (left, centred, right, justified) and indents come from the position of the lines.
-- **Lists**: bullets, numbers, letters and Roman numerals, with their levels. In Word they are native lists: adding an item renumbers the others. Markdown only has bullets and numbers, so letters and Roman numerals are written after a bullet.
+- **Lists**: bullets, numbers, letters and Roman numerals, with their levels. If the model leaves out the number of an item, its ink is read again on its own. In Word they are native lists: adding an item renumbers the others. Markdown only has bullets and numbers, so letters and Roman numerals are written after a bullet.
 - **Tables and formulas**: the text of a table has the size measured on the scan. Formulas take the usual size of the text in the page, so one that was larger in the original comes out smaller; in PDF and DOC there is one size for all the formulas of the document.
 
-Underlined and struck-through text is not recognised, nor is bold inside table cells. At 100 DPI strokes are about one pixel wide: grey or coloured bold text can come out regular.
+Struck-through text is not recognised, nor are bold and underlined words inside table cells. A single underlined word of one or two letters can be missed. With a font very different from Arial and Times the size is the one that gives words of the same width. At 100 DPI strokes are about one pixel wide: grey or coloured bold text can come out regular.
 
 ## API
 

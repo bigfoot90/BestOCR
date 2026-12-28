@@ -83,7 +83,7 @@ Optional. Other models read the same boxes. The versions are side by side and th
 
 ### After a correction
 
-After a correction to the boxes, the result says that it is out of date. Confirming again reads only the boxes that changed: the others, and their descriptions, are reused. If you put the boxes back as they were, the previous result is valid again.
+After a correction to the boxes, the result says that it is out of date. Confirming again reads only the boxes that changed: the others, and their descriptions, are reused. The pages you did not touch are taken as they were, with their verification, and in the others only the changed boxes are checked again. This also holds if you go back while the reading is still in progress: what was already read is kept. If you put the boxes back as they were, the previous result is valid again.
 
 ## Interface
 

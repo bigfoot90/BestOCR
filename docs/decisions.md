@@ -21,7 +21,7 @@ Many tools give the page to a model and take what comes back. Here finding the b
 - **Position, picture, stamp and signature** come from the boxes. From a whole page a vision model gives back only text.
 - **Cost**: one more step before the recognition. If you change nothing it is one click.
 
-After a correction only the changed boxes are read again, because the answers are kept with the crop they belong to.
+After a correction only the changed boxes are read and checked again, because the answers are kept with the crop they belong to.
 
 ### The layout model is separate, and there are ten
 
