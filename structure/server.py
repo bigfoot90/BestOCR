@@ -3,6 +3,7 @@
 The boxes come from the request: they are the ones confirmed by the user, the same for every model. The layout detector of the
 pipeline is replaced by a stand-in that returns them, so tables, formulas and text are read where the user wants.
 """
+import ctypes
 import gc
 import json
 import os
@@ -24,17 +25,24 @@ IDLE = int(os.environ.get("STRUCTURE_IDLE_S", "600"))
 LATIN = {"it", "pl"}  # same recognition model: switching between these needs no reload
 
 
-def load(lang):
+def drop():
+    """Takes the pipeline off the memory and gives it back to the system, or the C library would keep a good part of it."""
+    global pipe
+    pipe = None
+    gc.collect()
+    ctypes.CDLL(None).malloc_trim(0)
+
+
+def load(lang, formula):
     global pipe, loaded
-    key = "it" if lang in LATIN else lang
+    key = "it" if lang in LATIN else lang, formula
     if pipe is None or loaded != key:
-        pipe = None
-        gc.collect()
+        drop()
         from paddleocr import PPStructureV3
         pipe = PPStructureV3(
-            lang=key, device="cpu",
+            lang=key[0], device="cpu",
             cpu_threads=int(os.environ.get("THREADS", "4")),
-            formula_recognition_model_name=os.environ.get("FORMULA_MODEL", "PP-FormulaNet_plus-S"),
+            formula_recognition_model_name=formula,
             use_doc_orientation_classify=False, use_doc_unwarping=False, use_textline_orientation=False,
             use_chart_recognition=False)
         loaded = key
@@ -43,13 +51,11 @@ def load(lang):
 
 def reaper():
     """Frees the RAM when the service is not used."""
-    global pipe
     while True:
         time.sleep(30)
         with lock:
             if pipe is not None and time.time() - last > IDLE:
-                pipe = None
-                gc.collect()
+                drop()
 
 
 threading.Thread(target=reaper, daemon=True).start()
@@ -97,15 +103,15 @@ def read(pipeline, img, boxes):
 
 
 @app.post("/read")
-def read_boxes(file: UploadFile, boxes: str = Form(), language: str = Form("it")):
-    """boxes: JSON list of {label, bbox}. Returns their contents in the same order."""
+def read_boxes(file: UploadFile, boxes: str = Form(), language: str = Form("it"), formula: str = Form("PP-FormulaNet_plus-S")):
+    """boxes: JSON list of {label, bbox}. formula: name of the model that reads the formulas. Returns their contents in the same order."""
     global last
     img = cv2.imdecode(np.frombuffer(file.file.read(), np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise HTTPException(415, "Invalid image")
     with lock:
         try:
-            return {"contents": read(load(language), img, json.loads(boxes))}
+            return {"contents": read(load(language, formula), img, json.loads(boxes))}
         except Exception as e:
             raise HTTPException(500, f"{type(e).__name__}: {e}") from e
         finally:

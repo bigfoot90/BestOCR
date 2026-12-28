@@ -20,7 +20,7 @@ function resultOf(model) {
   const runs = S.doc.runs.filter((r) => r.model === model && r.boxes === S.run.boxes);
   return runs.find((r) => r.id === S.run.id) || runs.findLast(active) || runs.findLast((r) => r.composed) || runs.at(-1);
 }
-const read = async (model, {descriptions, descriptor, decider, similarity}) => S.doc.runs.push(await postJSON(`/api/documents/${S.doc.id}/runs`, {model, descriptions, descriptor, decider, similarity, comparison: true}));
+const read = async (model, {descriptions, descriptor, decider, similarity, formula}) => S.doc.runs.push(await postJSON(`/api/documents/${S.doc.id}/runs`, {model, descriptions, descriptor, decider, similarity, formula, comparison: true}));
 const toRead = (m) => { const r = resultOf(m.id); return m.ready && !active(r) && !r?.composed; };
 const start = async () => {
   for (const m of S.conf.models.filter((x) => S.compared.has(x.id) && toRead(x))) await read(m.id, S.run.options);

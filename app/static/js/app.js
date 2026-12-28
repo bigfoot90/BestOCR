@@ -11,7 +11,7 @@ import {drawVerification} from "./verification.js";
 
 const DPI = [100, 150, 200, 300, 400];
 const ZOOMS = [50, 75, 100, 125, 150, 200, 300];
-const LAYOUT_SETTINGS = ["sheet", "sheet-width", "sheet-height", "layout", "language", "dpi"], DESCRIPTION_SETTINGS = ["descriptions", "descriptor", "decider"], READING_SETTINGS = ["model", ...DESCRIPTION_SETTINGS, "similarity"];
+const LAYOUT_SETTINGS = ["sheet", "sheet-width", "sheet-height", "layout", "language", "dpi"], DESCRIPTION_SETTINGS = ["descriptions", "descriptor", "decider"], READING_SETTINGS = ["model", "formula", ...DESCRIPTION_SETTINGS, "similarity"];
 const DOCKED = matchMedia("(min-width:900px)"), WIDE = matchMedia("(min-width:1200px)");
 const currentModel = () => S.conf.models.find((m) => m.id === $("model").value);
 
@@ -66,7 +66,7 @@ async function loadConf() {
   S.conf = await getJSON("/api/config");
   if (!$("layout").options.length) {
     await loadLocale(S.conf.locale);
-    $("layout").replaceChildren(...S.conf.layouts.map((l) => el("option", {value: l.id}, l.name)));
+    for (const id of ["layout", "formula"]) $(id).replaceChildren(...S.conf[`${id}s`].map((m) => el("option", {value: m.id}, m.name)));
     $("language").replaceChildren(...S.conf.languages.map((l) => el("option", {value: l}, t(`languages.${l}`))));
     $("sheet").replaceChildren(...Object.entries(S.conf.sheets).map(([k, [w, h]]) => el("option", {value: k}, t("sheet_size", {name: t(`sheets.${k}`), width: w, height: h}))),
       el("option", {value: "custom"}, t("sheet_custom")));
@@ -126,12 +126,13 @@ function settings() {
   if (beside) for (const id of DESCRIPTION_SETTINGS) { $(id).disabled = false; $(id).closest("label").title = t(`${id}_help`); }
   if (beside) $("similarity").disabled = active(S.run);
   $("decider").closest("label").title = t("decider_help");
+  if (second) $("formula").closest("label").title = t("formula_help");
   $("similarity").closest("label").title = t(beside && active(S.run) ? "similarity_wait" : "similarity_help");
   for (const id of ["sheet", "language", "dpi"]) $(id).closest("label").hidden = whole; // they shape the copy of the document
   $("mode").hidden = !S.conf.models.some((m) => m.page);
   for (const e of $("mode").querySelectorAll("input")) { e.checked = e.value === S.mode; e.disabled = !!S.uploading; }
   $("model-kind").textContent = t(`model_${currentModel().kind}`);
-  for (const [id, wanted] of [["model", true], ["layout", !whole], ["descriptor", describe || beside], ["decider", describe && !whole], ["similarity", !whole]]) $(id).closest("label").hidden = !wanted || $(id).options.length < 2;
+  for (const [id, wanted] of [["model", true], ["formula", !whole && currentModel().engine === "structure"], ["layout", !whole], ["descriptor", describe || beside], ["decider", describe && !whole], ["similarity", !whole]]) $(id).closest("label").hidden = !wanted || $(id).options.length < 2;
   $("custom-sheet").hidden = whole || $("sheet").value !== "custom";
   drawStart(); drawEditBar();
 }
@@ -153,11 +154,11 @@ function dpiOptions(doc = S.doc) {
   $("dpi").value = list.includes(S.dpi) ? S.dpi : list.at(-1);
 }
 /** The model to read with is the choice of the user: it outlives a reload. Each mode has its own. */
-const reading = () => ({model: $("model").value, descriptions: $("descriptions").checked, ...Object.fromEntries(Object.keys(HELPERS).map((id) => [id, $(id).value])), mode: S.mode});
+const reading = () => ({model: $("model").value, formula: $("formula").value, descriptions: $("descriptions").checked, ...Object.fromEntries(Object.keys(HELPERS).map((id) => [id, $(id).value])), mode: S.mode});
 const readingKey = () => contentOnly() ? "reading:content" : "reading";
 const savedReading = () => JSON.parse(localStorage.getItem(readingKey()) || "{}");
 function setReading(chosen) {
-  for (const id of ["model", ...Object.keys(HELPERS)]) if ([...$(id).options].some((x) => x.value === chosen[id])) $(id).value = chosen[id];
+  for (const id of ["model", "formula", ...Object.keys(HELPERS)]) if ([...$(id).options].some((x) => x.value === chosen[id])) $(id).value = chosen[id];
   if (chosen.descriptions != null) $("descriptions").checked = chosen.descriptions;
 }
 /** Puts back the settings used for the document: those of its pages and, with `result`, those of the result on screen. */
@@ -367,7 +368,7 @@ function watch() {
   }), 1500);
 }
 /** A result with the present boxes, made by the chosen model: nothing has to be read again. One at work cannot change how it checks the words. */
-const upToDate = () => (S.doc?.runs || []).findLast((r) => r.options.mode !== "content" && r.boxes === S.layout?.boxes && r.model === $("model").value && (active(r) ? r.options.similarity === $("similarity").value : r.composed));
+const upToDate = () => (S.doc?.runs || []).findLast((r) => r.options.mode !== "content" && r.boxes === S.layout?.boxes && r.model === $("model").value && (currentModel().engine !== "structure" || [undefined, $("formula").value].includes(r.options.formula)) && (active(r) ? r.options.similarity === $("similarity").value : r.composed));
 /** Confirms the boxes: reads them with the chosen model, or goes back to the result if it is still valid. */
 const confirmBoxes = guard(async () => {
   $("confirm").disabled = true;

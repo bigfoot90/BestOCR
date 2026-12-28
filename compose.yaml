@@ -12,6 +12,7 @@ services:
       THREADS: ${THREADS:-4}
       LAYOUT_MODELS: ${LAYOUT_MODELS:-}
       OCR_MODELS: ${OCR_MODELS:-}
+      FORMULA_MODELS: ${FORMULA_MODELS:-}
       DESCRIPTION_MODELS: ${DESCRIPTION_MODELS:-}
       DECISION_MODELS: ${DECISION_MODELS:-}
       SIMILARITY_MODELS: ${SIMILARITY_MODELS:-}
@@ -27,7 +28,6 @@ services:
     restart: unless-stopped
     environment:
       THREADS: ${THREADS:-4}
-      FORMULA_MODEL: ${FORMULA_MODEL:-PP-FormulaNet_plus-S}
     volumes:
       - paddlex:/home/bestocr/.paddlex
 

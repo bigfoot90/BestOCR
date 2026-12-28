@@ -201,6 +201,16 @@ layouts:
 
 # Models that describe the pictures, whatever model reads the text. The first one is chosen at start.
 # DESCRIPTION_MODELS replaces the list. The values under descriptor hold for every one of them.
+# Models for the formulas, inside PP-StructureV3: the vision models read them by themselves. The names are those of PaddleOCR, and the
+# service "structure" downloads them. FORMULA_MODELS replaces the list with some of these names.
+formulas:
+  - {id: pp-formulanet-plus-s, name: PP-FormulaNet_plus-S}
+  - {id: pp-formulanet-plus-m, name: PP-FormulaNet_plus-M}
+  - {id: pp-formulanet-plus-l, name: PP-FormulaNet_plus-L}
+  - {id: pp-formulanet-s, name: PP-FormulaNet-S}
+  - {id: pp-formulanet-l, name: PP-FormulaNet-L}
+  - {id: unimernet, name: UniMERNet}
+
 descriptor:
   engine: chat
   context: 8192

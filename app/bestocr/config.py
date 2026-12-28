@@ -138,14 +138,23 @@ def similarities(value=""):
     return _models("SIMILARITY_MODELS", value, known, other)
 
 
-def layouts(value=""):
-    """Models that find the boxes {id: spec}, inside the app. value: names of the registry separated by commas, in place of the whole registry."""
-    known = {m["id"]: m for m in _REGISTRY["layouts"]}
-    asked = [v.lower() for v in _listed(value)]
+def _named(variable, value, group):
+    """Models that only have a name {id: spec}. value: names of the registry separated by commas, in place of the whole registry."""
+    known, asked = {m["id"]: m for m in _REGISTRY[group]}, _listed(value)
     for v in asked:
-        if v not in known:
-            _problem("layout_not_known", variable="LAYOUT_MODELS", model=v, names=", ".join(known))
-    return {v: known[v] for v in asked if v in known} or known
+        if short(v) not in known:
+            _problem("name_not_known", variable=variable, model=v, names=", ".join(known))
+    return {short(v): known[short(v)] for v in asked if short(v) in known} or known
+
+
+def layouts(value=""):
+    """Models that find the boxes, inside the app."""
+    return _named("LAYOUT_MODELS", value, "layouts")
+
+
+def formulas(value=""):
+    """Models that read the formulas for PP-StructureV3."""
+    return _named("FORMULA_MODELS", value, "formulas")
 
 
 def layout(model):
@@ -155,6 +164,7 @@ def layout(model):
 
 ORDERED = {m["name"] for m in _REGISTRY["layouts"] if m.get("ordered")}  # layout models that also give the reading order
 LAYOUTS = layouts(os.environ.get("LAYOUT_MODELS", ""))
+FORMULAS = formulas(os.environ.get("FORMULA_MODELS", ""))
 MODELS = ocr_models(os.environ.get("OCR_MODELS", ""))
 DESCRIPTORS = descriptors(os.environ.get("DESCRIPTION_MODELS", ""))
 DECIDERS = deciders(os.environ.get("DECISION_MODELS", ""))

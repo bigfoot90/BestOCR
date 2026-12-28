@@ -129,6 +129,7 @@ def conf():
             **{name: [model(name, m) for m in group.values()] for name, group in config.lists().items()},
             "groups": [{"id": k, "color": c, "types": types} for k, (c, types) in config.GROUPS.items()],
             "layouts": [{"id": k, "name": m["name"]} for k, m in config.LAYOUTS.items()],
+            "formulas": [{"id": k, "name": m["name"]} for k, m in config.FORMULAS.items()],
             "languages": list(config.LANGUAGES), "default_dpi": config.DPI, "sheets": config.SHEETS}
 
 
@@ -301,6 +302,7 @@ class Options(BaseModel):
     descriptor: str = config.DESCRIPTOR["ref"]
     decider: str = config.DECIDER["ref"]  # looks for the captions of the pictures to describe
     similarity: str = config.SIMILARITY["id"]  # how the words are checked
+    formula: str = ""  # with PP-StructureV3 only. Empty: the first of the list
     comparison: bool = False  # made for the comparison: it does not replace the result on screen
     mode: Literal["faithful", "content"] = "faithful"  # content: whole pages, only their Markdown
 
@@ -323,6 +325,8 @@ def process(i: str, o: Options):
     if spec.get("model"):
         with usable():
             servers.require(spec)
+    if o.formula not in config.FORMULAS:
+        o.formula = next(iter(config.FORMULAS))
     return _summary(engine.start(i, o.model, o.model_dump(exclude={"model"})))
 
 

@@ -1072,6 +1072,37 @@ def test_pictures_of_whole_pages_can_be_pointed_at(result):
     assert result.client.get(f"/api/runs/{r.id}/crops/p1b2.png").headers["content-type"] == "image/png"
 
 
+def test_models_that_read_the_formulas_of_structure(monkeypatch, scanned):
+    client, doc, url, _ = scanned
+    c, sent = engine.config, []
+    every = [m["id"] for m in c._REGISTRY["formulas"]]
+    assert list(c.formulas("")) == list(c.formulas("wrong")) == every and every[0] == "pp-formulanet-plus-s"
+    assert list(c.formulas("PP-FormulaNet_plus-M, wrong,,unimernet")) == ["pp-formulanet-plus-m", "unimernet"]  # the names of PaddleOCR are good too
+    assert {"key": "name_not_known", "args": {"variable": "FORMULA_MODELS", "model": "wrong", "names": ", ".join(every)}} in c.PROBLEMS
+    monkeypatch.setattr(c, "FORMULAS", c.formulas("pp-formulanet-plus-m,unimernet"))
+    assert client.get("/api/config").json()["formulas"] == [{"id": "pp-formulanet-plus-m", "name": "PP-FormulaNet_plus-M"}, {"id": "unimernet", "name": "UniMERNet"}]
+
+    class Answer:
+        status_code = 200
+
+        def __init__(self, data):
+            self.contents = ["x^2" if b["label"] == "formula" else "testo" for b in json.loads(data["boxes"])]
+            sent.append((data["formula"], self.contents))
+
+        def json(self):
+            return {"contents": self.contents}
+
+    monkeypatch.setattr(engine.httpx, "post", lambda url, data, **k: Answer(data))
+    page = client.get(url).json()["pages"][0]["blocks"]
+    client.put(f"{url}/pages/1", json={"blocks": [{"id": b["id"], "bbox": b["bbox"], "type": "formula" if i == 0 else b["type"]} for i, b in enumerate(page)]})
+    read = lambda **o: _read(client, doc, model="pp-structurev3", descriptions=False, **o)
+    assert read()["options"]["formula"] == "pp-formulanet-plus-m" and sent == [("PP-FormulaNet_plus-M", ["x^2", "testo"])]
+    read(formula="unimernet")
+    assert sent[1:] == [("UniMERNet", ["x^2"])]  # only the formulas are read again
+    assert read(formula="pp-formulanet-plus-m")["metrics"]["reused"] == 3 and len(sent) == 2
+    assert read(formula="gone")["options"]["formula"] == "pp-formulanet-plus-m"
+
+
 def test_structure_reads_the_confirmed_boxes(monkeypatch, tmp_path):
     sent = {}
 
@@ -1084,7 +1115,8 @@ def test_structure_reads_the_confirmed_boxes(monkeypatch, tmp_path):
     line = {"text": "dal vecchio OCR", "bbox": [0, 60, 50, 70], "score": 1}
     bl = [B("a", "title", [0, 0, 50, 10], status="pending"), B("i", "image", [0, 10, 50, 20], status="pending"), B("t", "table", [0, 20, 50, 40], status="pending"),
           B("x", "text", [0, 60, 50, 70], status="pending", lines=[line])]
-    engine._structure("http://structure:8001", tmp_path / "p.png", bl, "it")
+    engine._structure("http://structure:8001", tmp_path / "p.png", bl, "it", "UniMERNet")
+    assert sent["language"] == "it" and sent["formula"] == "UniMERNet"
     assert [x["label"] for x in json.loads(sent["boxes"])] == ["doc_title", "table", "text"] and sent["url"].endswith("/read")
     assert [b["status"] for b in bl] == ["ok", "ok", "ok", "fallback"] and bl[2]["table"][0][0]["text"] == "1" and bl[3]["text"] == "dal vecchio OCR"
 
@@ -1686,7 +1718,7 @@ def test_documented_variables():
     assert set(used) == set(active) and not any(v.startswith("BESTOCR") for v in used)
     assert not re.search(r"^#\s*[A-Z_]+=", example, re.M)  # it can be copied as it is
     assert not any(v.endswith("_URL") for v in used)  # the server of a model is written in its list
-    lists = {"LAYOUT_MODELS": config.layouts, "OCR_MODELS": config.ocr_models, "DESCRIPTION_MODELS": config.descriptors,
+    lists = {"LAYOUT_MODELS": config.layouts, "FORMULA_MODELS": config.formulas, "OCR_MODELS": config.ocr_models, "DESCRIPTION_MODELS": config.descriptors,
              "DECISION_MODELS": config.deciders, "SIMILARITY_MODELS": config.similarities}
     assert {k: v for k, v in active.items() if k not in lists} == {k: v for k, v in used.items() if k not in lists}  # copying it changes nothing
     for name, read in lists.items():

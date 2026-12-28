@@ -367,6 +367,7 @@ def _process(run):
     images = [run_dir(run) / f"page-{p['n']}.png" for p in run["pages"]]
     known, told, run["reads"] = _known(run), _told(run), {}
     writer = servers.ready(descriptor(run))  # without it, no loader
+    formula = config.FORMULAS[opt["formula"]]["name"] if spec["engine"] == "structure" else ""  # PP-StructureV3 can use more than one
 
     for i, page in enumerate(run["pages"]):
         img, blocks, t = cv2.imread(str(images[i])), page["blocks"], time.perf_counter()
@@ -375,7 +376,7 @@ def _process(run):
             if not b.get("lines") and b["type"] not in config.DESCRIBED:
                 b["lines"] = _lines_in(img, b["bbox"])
                 page["lines"] += b["lines"]  # the search for additions needs them too
-        keys = {b["id"]: _key(page, b, blocks) for b in blocks}
+        keys = {b["id"]: _key(page, b, blocks) + (f":{formula}" if formula and b["type"] == "formula" else "") for b in blocks}
         todo = []
         for b in blocks:
             if b["type"] not in config.VISUAL and imaging.blank(img, b["bbox"]):
@@ -386,7 +387,7 @@ def _process(run):
                 todo.append(b)
         if spec["engine"] == "structure":
             tick(msg("phase_structure", page=i + 1, pages=n), 100 * i / n)
-            _structure(spec["url"], images[i], todo, opt["language"], blocks)
+            _structure(spec["url"], images[i], todo, opt["language"], formula, blocks)
         else:
             for j, b in enumerate(todo):
                 tick(msg("phase_block", page=i + 1, pages=n, item=j + 1, items=len(todo)), 100 * (i + j / len(todo)) / n)
@@ -562,7 +563,7 @@ STRUCTURE = {"title": "doc_title", "heading": "paragraph_title", "table": "table
              "caption": "figure_title", "header": "header", "footer": "footer", "page_number": "number"}
 
 
-def _structure(url, path, blocks, language, page=()):
+def _structure(url, path, blocks, language, formula, page=()):
     """Reads some boxes of a page with PP-StructureV3. Pictures keep their original crop. page: all the boxes, which may overlap."""
     for b in blocks:
         if b["type"] in ("image", "chart", "signature"):
@@ -573,7 +574,7 @@ def _structure(url, path, blocks, language, page=()):
     area = lambda b: b["bbox"] if b["type"] in config.DESCRIBED else recon.text_area(b, page, 0)
     wanted = [{"label": STRUCTURE.get(b["type"], "text"), "bbox": area(b)} for b in blocks]
     try:
-        r = httpx.post(url + "/read", files={"file": path.read_bytes()}, data={"language": language, "boxes": json.dumps(wanted)},
+        r = httpx.post(url + "/read", files={"file": path.read_bytes()}, data={"language": language, "formula": formula, "boxes": json.dumps(wanted)},
                        timeout=httpx.Timeout(10, read=1800), trust_env=False)
         if r.status_code != 200:
             raise servers.ModelError("structure_status", detail=r.text[:300])
