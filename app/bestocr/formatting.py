@@ -238,62 +238,76 @@ def _letters(w):
 
 
 def _bold_rows(rows, serif):
-    """Share of the rows whose words are as wide as in the bold font, whatever the ink; None if the font of the page is too different."""
+    """Share of the rows whose words are as wide as in the bold font, whatever the ink; None if the font of the page is too different.
+
+    r["wider"] tells it for each row: above 0 bold, below regular."""
     fits = []
     for r in rows:
         words = [w for w in r["words"] if len(w["t"]) > 2 and not w["math"]]
+        r["wider"] = 0
         if len(words) > 3:
             err = []
             for bold in (False, True):
                 k = np.log([(w["x2"] - w["x1"]) / max(1, recon.text_width(w["t"], 10, serif, bold)) for w in words])
                 err.append(float(np.abs(k - np.median(k)).mean()))
-            fits.append(err)
-    if len(fits) < 2 or np.median([min(e) for e in fits]) > 0.022:
+            r["wider"] = (err[0] - err[1]) / 0.002
+            fits.append((r["wider"], min(err)))
+    if len(fits) < 2 or np.median([e for _, e in fits]) > 0.022:
+        for r in rows:
+            r["wider"] = 0
         return None
-    return float(np.mean([1 / (1 + np.exp((b - a) / 0.002)) for a, b in fits]))
+    return float(np.mean([1 / (1 + np.exp(-v)) for v, _ in fits]))
 
 
 def _weights(rows, serif):
-    """What regular words measure on this page, and how much bold ones add to it.
+    """What regular words measure on this page, how much bold ones add to it, and how uneven the ink is.
 
     Worn strokes are thicker and bold ones may be only a little more so, and a page can be mostly in bold: the two weights are looked for
-    together, among all the words, instead of taking the usual one as regular.
+    together, among all the words, instead of taking the usual one as regular. A photocopy has darker and lighter areas, that must not be
+    taken for two weights: the width of the words, which wear does not change, tells how much of the page is bold. If the font is not known,
+    two weights are believed only when they are well apart.
     """
     words = [w for r in rows for w in r["words"] if w["ink"] is not None]
     long = [w for w in words if _letters(w) > 2] or words
     if not long:
-        return {"ink": 0, "wide": 0, "step": 1, "contrast": 1}
+        return {"ink": 0, "wide": 0, "step": 1, "contrast": 1, "spread": 0.05, "usual": 0}
     ink, heavy = (np.array([w[k] for w in long]) for k in ("ink", "heavy"))
-    near = lambda v: np.exp(-0.5 * (v / 0.05) ** 2)
     share, best = _bold_rows(rows, serif), None
-    for regular in np.arange(-0.45, 0.75, 0.01):
-        a = near(ink - regular)
-        for step in (0.4, 0.5, 0.6, 0.75, 0.9, 1.05):
-            b = near(ink - regular - step * heavy)
-            for p in (0.03, 0.3, 0.7, 0.97):
-                fit = np.log((1 - p) * a + p * b + 1e-3).sum() - 0.5 * ((regular - 0.1) / 0.15) ** 2 - (p > 0.9) * 4 - max(0, 0.6 - step) * 40
-                if share is not None:
-                    fit -= 20 * abs(float((b > a).mean()) - share)
-                if best is None or fit > best[0]:
-                    best = fit, regular, step
-    _, regular, step = best
+    for spread in (0.05, 0.08, 0.12, 0.17, 0.24):
+        near = lambda v: np.exp(-0.5 * (v / spread) ** 2) * 0.05 / spread
+        for regular in np.arange(-0.45, 0.75, max(0.01, spread / 5)):
+            a = near(ink - regular)
+            for step in (0.4, 0.5, 0.6, 0.75, 0.9, 1.05):
+                b = near(ink - regular - step * heavy)
+                doubt = 30 * max(0, 3 - step * np.median(heavy) / spread) if share is None else 0
+                for p in (0.03, 0.3, 0.7, 0.97):
+                    fit = np.log((1 - p) * a + p * b + 1e-3).sum() - 0.5 * ((regular - 0.1) / 0.15) ** 2 - (p > 0.9) * 4 - max(0, 0.6 - step) * 40 \
+                        - (0.03 < p < 0.97) * doubt
+                    if share is not None:
+                        fit -= max(20, len(long)) * abs(float((b > a).mean()) - share)
+                    if best is None or fit > best[0]:
+                        best = fit, regular, step, spread, p
+    _, regular, step, spread, p = best
     plain = [w for w in long if w["ink"] < regular + step * w["heavy"] / 2]
     of = lambda k, usual: statistics.median(w[k] for w in plain) if plain else usual
-    return {"ink": regular, "wide": of("wide", regular), "step": step, "contrast": of("contrast", 1)}
+    return {"ink": regular, "wide": of("wide", regular), "step": step, "contrast": of("contrast", 1), "spread": spread, "usual": log(p / (1 - p))}
 
 
 LEANING = 0.6  # between upright, 0, and italic, 1
 
 
-def _evidence(w, page, coloured=False):
-    """How likely the word is bold and italic: above 0 yes, below no. Short words tell less."""
-    n, out = max(1, _letters(w)), {"b": 0.0, "i": 0.0}
+def _evidence(w, page, coloured=False, wider=0):
+    """How likely the word is bold and italic: above 0 yes, below no. Short words tell less, and so does the ink where it is uneven.
+
+    wider: what the widths of its row say."""
+    n, uneven = max(1, _letters(w)), 1 - (0.05 / page["spread"]) ** 2  # where the ink is even it needs no help
+    out = {"b": uneven * 0.5 * (page["usual"] + max(-4, min(4, wider))), "i": 0.0}
     if w["ink"] is not None:
         if coloured and w["contrast"] < 0.85 * page["contrast"]:  # grey or coloured text has less ink whatever its weight
             v = (w["wide"] - page["wide"]) / w["thick"] / page["step"]
         else:
             v = (w["ink"] - page["ink"]) / w["heavy"] / page["step"]
-        out["b"] = (v - 0.5) / (0.12 + 0.25 / n) ** 2
+        out["b"] += (v - 0.5) / ((0.12 + 0.25 / n) ** 2 + (page["spread"] ** 2 - 0.05 ** 2) / (w["heavy"] * page["step"]) ** 2)
     if w["lean"] is not None:
         out["i"] = (w["lean"] - LEANING) / ((0.15 + 0.15 / n) ** 2 + (0.05 / w["gap"]) ** 2)  # A, V and W lean both ways
     return out
@@ -699,7 +713,7 @@ def format_page(img, page, serif, columns):
     for b, rows in found:
         for r in rows:
             for w in r["words"]:
-                w["clue"] = _evidence(w, page_, bool(b["style"].get("color")))
+                w["clue"] = _evidence(w, page_, bool(b["style"].get("color")), r["wider"])
         for key in "bi":
             _settle(rows, key)
         size = _sizes(rows, dpi, serif)

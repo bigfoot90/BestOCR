@@ -2155,10 +2155,11 @@ def test_every_message_has_a_text():
 
 # ---- Formatting: bold, italic, alignment and lists ----
 
-def _sheet(rows, serif, size=11, dpi=150, worn=False):
+def _sheet(rows, serif, size=11, dpi=150, worn=False, uneven=0):
     """Page set in type, and its lines as the classic OCR gives them. Row: (x or "c"/"r", [(text, style)], mark, new block, size).
 
-    worn: as scanned from a photocopy, with thick and blurred strokes and only four shades of grey."""
+    worn: as scanned from a photocopy, with thick and blurred strokes and only four shades of grey. uneven: how much the strokes of a worn
+    page change from an area to another, some letters wide."""
     from PIL import Image, ImageDraw
     finer = 3 if worn and dpi < 300 else 1  # the shades are those of the scan, before the page is reduced
     dpi *= finer
@@ -2196,7 +2197,11 @@ def _sheet(rows, serif, size=11, dpi=150, worn=False):
         y += round(px * 1.4) + (14 if new else 0)
     img, rng = np.asarray(im), np.random.default_rng(1)
     if worn:
-        img = 255 * (cv2.GaussianBlur(img, (0, 0), 0.12 * dpi / 25.4).astype("float32") / 255) ** 1.8
+        wear = 1.8
+        if uneven:
+            areas = cv2.GaussianBlur(rng.normal(size=[round(v / size / dpi * 72) + 4 for v in img.shape]).astype("float32"), (0, 0), 1.5)
+            wear = wear * np.exp(uneven * cv2.resize(areas / areas.std(), img.shape[::-1], interpolation=cv2.INTER_CUBIC))
+        img = 255 * (cv2.GaussianBlur(img, (0, 0), 0.12 * dpi / 25.4).astype("float32") / 255) ** wear
         img = (np.round(np.clip(img * 0.86 + rng.normal(22, 9, img.shape), 0, 255) / 85) * 85).astype("uint8")
         W, dpi, margin = W // finer, dpi // finer, margin // finer
         img = cv2.resize(img, (W, im.height // finer), interpolation=cv2.INTER_AREA)
@@ -2328,6 +2333,27 @@ def test_short_words_do_not_change_style_on_their_own(worn, dpi):
         for t, s in r[1]:
             want.setdefault(s, []).extend(t.split())
     assert _styles(page) == want
+
+
+PLAIN_LONG = [("c", [(t, "b")], "", True) if t.isupper() else (100, [(t, "")], "", i % 4 == 1) for i, t in enumerate([
+    "INVITA",
+    "che la persona interessata ha facoltà di presentare memorie entro il termine di venti", "giorni dalla notifica del presente avviso e di chiedere copia dei documenti depositati",
+    "presso la segreteria nelle ore di apertura, previo appuntamento;", "AVVISA", "che qualora non comprenda la lingua italiana ha diritto alla traduzione degli atti, salvo i",
+    "casi previsti, e che nel corso delle verifiche può farsi assistere da un consulente di", "fiducia, la cui nomina deve essere comunicata per iscritto;", "INFORMA",
+    "che in caso di mancata comparizione si procede ugualmente nei confronti del richiedente, il", "quale è obbligato a sostenere le spese, eccetto quelle condizioni economiche che",
+    "consentono la riduzione degli importi dovuti secondo le tabelle in vigore;"] * 3)]
+
+
+@pytest.mark.parametrize("dpi", [150, 400])
+@pytest.mark.parametrize("rows, known", [(PLAIN_LONG, True), (NOTICE, True), (PLAIN_LONG, False)])
+def test_darker_areas_of_a_photocopy_are_not_bold(monkeypatch, rows, known, dpi):
+    """known: whether the font of the page is one of ours, so that the widths of the words tell something."""
+    if not known:
+        monkeypatch.setattr(formatting, "_bold_rows", lambda rows, serif: [r.update(wider=0) for r in rows] and None)
+    _, page = _sheet(rows, True, dpi=dpi, worn=True, uneven=0.3)
+    letters = lambda runs: [(c, "b" in s) for t, s in runs for c in t if c.isalpha()]
+    want, got = letters([x for r in rows for x in r[1]]), letters([x for b in page["blocks"] for q in b["paras"] for x in q["runs"]])
+    assert len(got) == len(want) and sum(a != b for a, b in zip(got, want)) <= 0.05 * len(want)
 
 
 @pytest.mark.parametrize("dpi", [150, 400])
