@@ -62,9 +62,9 @@ In `OCR_MODELS` each entry is one of these:
 
 In `SIMILARITY_MODELS` each entry is `image`, `pp-ocrv6`, `minicpm-ocr-jev`, `jev-vision`, the reference of another version of the last two, or the reference of any other decision model. `minicpm-ocr-jev` can only do this job: in the other lists it is left out.
 
-A model that has not been downloaded yet is marked in the interface. It is [downloaded by itself](using-the-app.md#models-to-download) when it is needed.
+A model that has not been downloaded yet is marked in the interface. It is [downloaded when you say so](using-the-app.md#models-to-download), and a document waits for all the models it needs.
 
-Layout models run inside the app, which downloads the chosen one by itself the first time it is used, and checks that the file is the expected one. The formula models are downloaded in the same way by the `structure` container.
+Layout models run inside the app, which also checks that the file is the expected one. PP-StructureV3 and the formula models are downloaded by the `structure` container.
 
 The `models` section of Docker Compose is not used, because there every model has to be written by hand in the file: a list in a variable cannot fill it.
 
@@ -88,7 +88,7 @@ The app recognises the kind of server by itself:
 | Docker Model Runner, here or on another computer | yes | [set by the app](#model-context-in-dmr) |
 | llama.cpp started without a model, as the containers `llama-cpu` and `jev` | yes, from Hugging Face. For the `ai/` models of the lists it takes the same files from there | the one of its command: 8192 tokens for both |
 | Any other with the chat of OpenAI (`/v1/chat/completions`), such as vLLM or llama.cpp started with its model | no: start it with the model you want | the one it was started with: at least 8192 tokens, 16384 for PaddleOCR-VL |
-| The `structure` service, only for `pp-structurev3` | not needed | - |
+| The `structure` service, only for `pp-structurev3` | yes, with the model of the formulas | - |
 
 - **Name of the model**: on a server of the third kind the names are chosen by who starts it. The app looks for the one written in the list, then for a version of the same model: `paddleocr-vl` finds `PaddlePaddle/PaddleOCR-VL-1.8`. A llama.cpp server with its only model answers to any name.
 - **`minicpm-ocr-jev`** needs the endpoint `/v1/systemone`, which llama.cpp has.
@@ -148,7 +148,7 @@ The initial value is 150, and the options are 100, 150, 200, 300, 400 and 600. H
 - **Scanned PDFs**: the image inside each page is measured, and the most detailed one counts.
 - **PDFs with visible text or no large image**: all options stay, because they have no resolution of their own.
 
-A scan at 1200 or 2400 DPI is accepted, and is reduced to the chosen value while it is opened: an A4 page at 2400 DPI has 557 million pixels, and nothing in the text needs them. At 400 or 600 DPI the vision models are much slower, because they receive larger crops.
+A scan at 1200 or 2400 DPI is accepted, and is reduced to the chosen value while it is opened: an A4 page at 2400 DPI has 557 million pixels, and nothing in the text needs them. The higher the DPI, the slower the vision models, because they receive larger crops: PaddleOCR-VL, on four threads with the instructions of an Intel Haswell processor, took 6 s for a paragraph of five lines at 150 DPI, 18 s at 300 and 47 s at 600.
 
 ## Document language
 

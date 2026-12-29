@@ -39,13 +39,13 @@ This is the faithful mode. Finding the boxes and reading them are two separate j
 
 ### 1. Documento
 
-Choose the model that reads, the one that finds the boxes, sheet size, language and DPI, then drop the file. Here you also choose whether to describe pictures, stamps and signatures, and the models that write the descriptions, look for the captions and check the words (see [Choosing the models](configuration.md#choosing-the-models)): you can change your mind later.
+Choose the model that reads, the one that finds the boxes, sheet size, language and DPI, then drop the file. If a model is missing, this step [waits for it](#models-to-download). Here you also choose whether to describe pictures, stamps and signatures, and the models that write the descriptions, look for the captions and check the words (see [Choosing the models](configuration.md#choosing-the-models)): you can change your mind later.
 
 ![The settings, with a choice for each job](images/start.png)
 
 ### 2. Riquadri
 
-The server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them. It waits for the OCR model, if this is still [on its way](#models-to-download).
+The server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them. If you choose here a model that is not there, it waits for [its download](#models-to-download).
 
 ![The table is selected: its handles, and the bar to change its type or delete it](images/boxes.png)
 
@@ -87,14 +87,16 @@ After a correction to the boxes, the result says that it is out of date. Confirm
 
 ## Models to download
 
-The models that read, describe, decide and compare the words are 1 to 2 GB each. Those already there are used at once; the others are marked **(da scaricare)** and are downloaded:
+The models that read, describe, decide and compare the words are 1 to 2 GB each, those of the layout and of the formulas are smaller. A missing one is marked **(da scaricare)**, and nothing is downloaded until you say so.
 
-- when you choose them;
-- when you load a document, for all those that its settings need.
+![The models of a document while they arrive: name, job and progress of each one](images/download.png)
 
-A bar under the title shows each download, in every step, with **Annulla** to stop it. Meanwhile the boxes are searched and can be corrected, and **Conferma e avvia OCR** turns on when the model that reads has arrived. If a download fails, the reason stays on screen with **Riprova** (try again). In the content mode the file can be loaded only when the model is there, because the reading starts at once.
+- **In the first step** a list shows all the models that the settings ask for, if any is missing. **Scarica** downloads what is missing, with the total size beside it. The app does not go to the boxes until every model is there.
+- **The file can be chosen before**: it waits in the first step, and the button becomes **Scarica e continua**. When the download ends the document goes on by itself. If you change the settings meanwhile and nothing is missing any more, press **Continua**.
+- **In the other steps**, when you choose a missing model it appears in a row under the title, with its own **Scarica**. In the second step **Conferma e avvia OCR** waits for it, and meanwhile the boxes can be corrected. Beside a result the setting goes back to the model in use: choose the new one again when it has arrived.
+- **In Altri modelli** every missing model has its own button.
 
-In **Altri modelli** a missing model has its own button. A server that [cannot download](configuration.md#where-the-models-run) has to be started with its model.
+**Annulla** stops a download. If one fails, the reason is shown with **Riprova** (try again). A download goes on even if the page is closed, but the file that was waiting has to be chosen again. A server that [cannot download](configuration.md#where-the-models-run) has to be started with its model.
 
 ## Interface
 

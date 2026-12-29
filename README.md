@@ -19,7 +19,7 @@ You need Docker Engine with the Compose plugin and the Model Runner plugin, and 
 docker compose up -d --build
 ```
 
-Open <http://localhost:8080> and drop a document. The models it needs are downloaded the first time, with their progress on screen. More in [Getting started](docs/getting-started.md).
+Open <http://localhost:8080> and drop a document. The first time it lists the models it needs, and downloads them when you confirm. More in [Getting started](docs/getting-started.md).
 
 ## Documentation
 

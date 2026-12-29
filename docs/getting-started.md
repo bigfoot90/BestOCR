@@ -19,7 +19,7 @@ From the project folder:
 
 ```bash
 docker compose up -d --build
-# Not needed, because the app downloads what is missing: only to have the models before the first document.
+# Not needed, because the app offers to download what is missing: only to have the models before the first document.
 docker model pull hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF
 # Only for the content mode:
 docker model pull hf.co/prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K
@@ -27,7 +27,7 @@ docker model pull hf.co/prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K
 docker model pull hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
 ```
 
-On first use the app downloads the layout model (about 135 MB) and the `structure` container downloads the PP-StructureV3 models. The models that read, describe and decide are downloaded [when they are needed](using-the-app.md#models-to-download), 1 to 2 GB each. The containers `llama-cpu` and `jev` use the image of Docker Model Runner, 355 MB if it is not on the computer yet. After that the network is no longer needed. Documents never leave the computer, unless you write [the address of another one](configuration.md#where-the-models-run) before a model, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
+The first step lists the models that are missing and downloads them [when you confirm](using-the-app.md#models-to-download): about 140 MB for the layout, 1.1 GB for PP-StructureV3 with its formulas, 1 to 2 GB for each of those that read, describe and decide. The containers `llama-cpu` and `jev` use the image of Docker Model Runner, 355 MB if it is not on the computer yet. After that the network is no longer needed. Documents never leave the computer, unless you write [the address of another one](configuration.md#where-the-models-run) before a model, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
 
 ## Read a document
 
@@ -35,7 +35,7 @@ On first use the app downloads the layout model (about 135 MB) and the `structur
 
    ![Start: settings on the left, area for the document on the right](images/start.png)
 
-2. Choose the settings, or leave the initial ones, and drop a PNG, JPG or PDF file. The models marked **(da scaricare)**, to be downloaded, start arriving at once.
+2. Choose the settings, or leave the initial ones, and drop a PNG, JPG or PDF file. If some models are missing the app lists them: press **Scarica e continua** (download and go on), and the document goes on when they are there.
 3. The pages are straightened and their boxes appear. Correct them if needed, then press **Conferma e avvia OCR** (confirm and start).
 4. When the last page is ready, download the document with the button at the top right. Check it in **Verifica** first.
 

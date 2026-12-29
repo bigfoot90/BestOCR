@@ -30,7 +30,7 @@ flowchart LR
 In the faithful mode:
 
 1. The page is converted to an image at the chosen DPI and put on the sheet (see [Page preparation](#page-preparation)).
-2. PP-DocLayoutV4, or the layout model you chose (see [Layout models](models.md#layout-models)), on onnxruntime, finds titles, text, tables, images, charts, formulas and stamps. If it cannot be downloaded, a less accurate fallback model included in the image is used, and the app says so.
+2. PP-DocLayoutV4, or the layout model you chose (see [Layout models](models.md#layout-models)), on onnxruntime, finds titles, text, tables, images, charts, formulas and stamps. The interface waits for its download. A program that uses the API without it gets a less accurate fallback model, included in the image, and a warning.
 3. PP-OCRv6 small, on onnxruntime, measures lines and font sizes. Lines that no box contains get their own box.
 4. You check the boxes and confirm them. From here on their position and type do not change, whatever model reads them.
 5. Each box is cropped and sent to the chosen model with the official prompt for its type. PP-StructureV3 receives the page together with the boxes, and its own layout model is not used. If a model fails on a text, the block uses the reading of PP-OCRv6 and declares it. Charts stay pictures: some models can turn them into a table, but its numbers would be guessed from the bars. A box with nothing but paper is not sent, because a model can write something even about that.
@@ -71,7 +71,7 @@ The interface uses only this API. The interactive list, with every field, is at 
 | Request | Use |
 |---|---|
 | `GET /api/config` | models of each list with their state, languages, sheets |
-| `POST /api/{list}/{id}/pull` | download a model of `models`, `descriptors`, `deciders` or `similarities`. `DELETE` stops it |
+| `POST /api/{list}/{id}/pull` | download a model of `layouts`, `models`, `formulas`, `descriptors`, `deciders` or `similarities`. `DELETE` stops it |
 | `POST /api/documents` | load a file (`file`, `sheet`) |
 | `POST /api/documents/{id}/layout` | prepare the pages and find the boxes (`dpi`, `layout`, `language`, `sheet`). `GET` tells how far it is, and gives the boxes |
 | `PUT /api/documents/{id}/layout/pages/{n}` | boxes of a page, corrected |
