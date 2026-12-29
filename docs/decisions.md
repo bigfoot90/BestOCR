@@ -25,7 +25,7 @@ After a correction only the changed boxes are read and checked again, because th
 
 ### The layout model is separate, and there are ten
 
-A detector made only for this finds the boxes in about a second. [Ten were measured](models.md#layout-models) and PP-DocLayoutV4 won, but the others stay as choices, because a kind of document may suit another one. Two were left out for their licence. Signatures are found with rules on the ink, because none of them has a class for signatures.
+A detector made only for this finds the boxes in about a second. [Ten were measured](models.md#layout-models) and PP-DocLayoutV4 won, but the others stay as choices, because a kind of document may suit another one. Two were left out for their licence. One is already inside the image, without a download, and works only for programs that use the API when the chosen model cannot arrive. It is not in the list: on the same 48 pages it put 83% of the ink in the right box against 97%, with 0.40 of the boxes found against 0.86. Signatures are found with rules on the ink, because none of them has a class for signatures.
 
 ### Why PP-OCRv6 is there too
 
@@ -55,7 +55,7 @@ Reading a page whole is not faster than reading its boxes. With Xiaomi-OCR-0 on 
 | Whole page | 98.2% | 82 | 2.5 GB |
 | Boxes | 98.4% | 73 | 2.7 GB |
 
-What you save is the work on the boxes, and the text does not depend on them. Compared with PaddleOCR-VL, the initial choice of the faithful mode, it is faster: 72 seconds against 98 on the four pages read by both. The pages were three in Italian, one in Polish and three in English from OmniDocBench, on 4 cores. Letters in small print need the page at 1.6 megapixels: at 1.0 it was about 10 seconds faster, but in Polish the words found fell from 97% to 90%.
+What you save is the work on the boxes, and the text does not depend on them. Compared with PaddleOCR-VL, the first of the vision models in the faithful mode, it is faster: 72 seconds against 98 on the four pages read by both. The pages were three in Italian, one in Polish and three in English from OmniDocBench, on 4 cores. Letters in small print need the page at 1.6 megapixels: at 1.0 it was about 10 seconds faster, but in Polish the words found fell from 97% to 90%.
 
 ## Descriptions from a separate model
 
@@ -126,7 +126,7 @@ The base is a small part of the total: 84 MB for Ubuntu 24.04 and 9 MB for Alpin
 
 - **HunyuanOCR 1.5**: its [licence](https://huggingface.co/tencent/HunyuanOCR/blob/main/LICENSE) does not apply in the European Union, in the United Kingdom and in South Korea.
 - **PP-DocLayout-M and S, Surya, docforensics-layout**: see [Layout models](models.md#layout-models).
-- **Jev-Vision 2B is in**, with a warning: its licence is for research. It is the first choice for the captions because it was more accurate than Qwen3-VL in our small trials, and the second entry of the list, Qwen3-VL 2B, has no such limit.
+- **Jev-Vision 2B is in**, with a warning: its licence is for research. It comes before Qwen3-VL 2B, which has no such limit, because it was more accurate in our small trials. Neither is used until you choose it: at the start the captions are told by their position only.
 
 ## Interface
 

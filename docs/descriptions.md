@@ -21,13 +21,16 @@ The model that describes is chosen apart from the one that reads, and the text o
 Before describing an image or a chart, the app looks for its caption among the text boxes:
 
 1. A position rule solves the obvious cases: a box classified as a caption, or a label such as "Figure 1", close and aligned.
-2. In the other cases a decision model decides, **Jev-Vision 2B** unless you choose another one in **Modello decisionale** (decision model). It sees the figure and the nearby texts, numbered, and says which one is the caption, or none. It takes about 4 seconds per figure on 4 cores.
+2. With **Solo posizione** (position only), chosen at start in **Modello decisionale** (decision model), this is all: no model is needed, and the other pictures are described.
+3. If you choose a model there, such as **Jev-Vision 2B**, it decides in the cases that the rule leaves open. It sees the figure and the nearby texts, numbered, and says which one is the caption, or none. It takes about 4 seconds per figure on 4 cores.
 
 If there is a caption, no description is generated. A bare label such as "Figure 1" is not enough. The chosen box and the confidence of the model are shown in the details of the figure.
 
 With a result on screen, another decision model looks for the captions again: pictures that turn out to have one lose their description, and the others get it. The answers of each model are kept, so going back is immediate.
 
-If the model has not been downloaded only the rule is used, and the app says so. The licence of Jev-Vision is stated as "mixed-source-research": the authors release it for research and ask users to check the terms before any commercial use. The alternative in the list, Qwen3-VL 2B, is under Apache 2.0 and already downloaded for the descriptions, but less accurate in our small trials. Both can take a sentence beside a picture for its caption: if a description is missing, [ask for it](#descriptions-when-you-want-them).
+The rule alone never took the wrong text in a small trial, 21 pictures of public pages: it found the caption of 4 of the 8 that had one, and none for the other 13. A caption that it does not see only costs a description that was not needed.
+
+The licence of Jev-Vision is stated as "mixed-source-research": the authors release it for research and ask users to check the terms before any commercial use. The alternative in the list, Qwen3-VL 2B, is under Apache 2.0 and already downloaded for the descriptions, but less accurate in our small trials. Both can take a sentence beside a picture for its caption: if a description is missing, [ask for it](#descriptions-when-you-want-them).
 
 ## Descriptions when you want them
 

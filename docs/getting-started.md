@@ -20,10 +20,11 @@ From the project folder:
 ```bash
 docker compose up -d --build
 # Not needed, because the app offers to download what is missing: only to have the models before the first document.
+# PP-OCRv6, chosen at start, is already in the app. For PaddleOCR-VL:
 docker model pull hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF
 # Only for the content mode:
 docker model pull hf.co/prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K
-# Only for the descriptions:
+# Only to have a model look for the captions of the pictures:
 docker model pull hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
 ```
 

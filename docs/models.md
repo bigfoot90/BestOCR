@@ -4,12 +4,12 @@
 
 | Model | Kind | Engine | Origin |
 |---|---|---|---|
-| PaddleOCR-VL 1.8 (default) | vision | DMR | official PaddlePaddle GGUF |
+| PP-OCRv6 small, the classic OCR (default) | pipeline; quick reading, similarity | onnxruntime, inside the app | included in the image |
+| PaddleOCR-VL 1.8 | vision | DMR | official PaddlePaddle GGUF |
 | Xiaomi-OCR-0 | vision | DMR | third-party GGUF, not verified by Xiaomi |
 | GLM-OCR | vision | DMR | Docker `ai/` catalog |
 | MiniCPM-OCR 1.0 | vision | DMR | official OpenBMB GGUF |
 | PP-StructureV3 | pipeline | `structure` container, PaddlePaddle | PaddleOCR 3.8 |
-| PP-OCRv6 small, the classic OCR | pipeline; quick reading, similarity | onnxruntime, inside the app | included in the image |
 | Qwen3-VL 2B and 4B | descriptions; the 2B also captions | `llama-cpu` container, llama.cpp | third-party GGUF |
 | PP-DocLayoutV4 and the other [layout models](#layout-models) | boxes | onnxruntime, inside the app | Hugging Face |
 | Jev-Vision 2B | captions, similarity | DMR | third-party GGUF |
@@ -40,7 +40,7 @@ MiniCPM-OCR was the only one right on all three, but with the request in Italian
 
 ### The classic OCR
 
-**PP-OCRv6 (solo testo)** (text only) is the fastest choice, and needs no download and no server. It finds and reads lines, and its reading is the one the app already makes to find the boxes, so after **Conferma e avvia OCR** there is nothing to wait for. In exchange:
+**PP-OCRv6 (solo testo)** (text only) is the initial choice, because it needs no download and no server. It is also the fastest. It finds and reads lines, and its reading is the one the app already makes to find the boxes, so after **Conferma e avvia OCR** there is nothing to wait for. In exchange:
 
 - tables and formulas stay pictures;
 - the check of the [added words](verification.md#words-added-by-a-model) and the similarity by PP-OCRv6 use its own reading, so they find nothing. The comparison of the images and the JEV models still hold.
