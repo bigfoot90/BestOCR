@@ -61,12 +61,7 @@ def detect(lay, src, count, tick):
         lay["pages"] = []
     for i in range(count):
         tick(msg("phase_page", page=i + 1, pages=count), 100 * i / count)
-
-        def searching(percent=100):  # the first time the model is downloaded
-            tick(msg("phase_layout", page=i + 1, pages=count) if percent == 100 else
-                 msg("phase_layout_download", model=config.layout(lay["options"]["layout"])["name"], percent=percent), 100 * (i + 0.4) / count)
-
-        page = _page(lay, src, i, searching)
+        page = _page(lay, src, i, lambda: tick(msg("phase_layout", page=i + 1, pages=count), 100 * (i + 0.4) / count))
         with _lock:
             lay["pages"].append(page)
         save(lay)
@@ -74,7 +69,7 @@ def detect(lay, src, count, tick):
 
 def detect_again(lay, src, n, turn, cut):
     """One page, with the orientation chosen by the user or without trimming. The corrections made on it are lost."""
-    page = _page(lay, src, n - 1, lambda percent=100: None, turn, cut)
+    page = _page(lay, src, n - 1, lambda: None, turn, cut)
     with _lock:
         lay["pages"][n - 1] = page
     save(lay)
@@ -93,9 +88,7 @@ def _page(lay, src, i, searching, turn=None, cut=True):
     searching()
     start = time.perf_counter()
     lines, spent = layout.ocr_lines(img), round(time.perf_counter() - start, 2)
-    blocks, lay["model"], warning = layout.detect(img, opt["layout"], searching)
-    if warning and warning not in lay["warnings"]:
-        lay["warnings"].append(warning)
+    blocks, lay["model"] = layout.detect(img, opt["layout"])
     page = {"n": i + 1, "w": img.shape[1], "h": img.shape[0], "dpi": round(p["dpi"], 2), "angle": round(p["angle"], 2), "turn": p["turn"],
             "cut": p["cut"], "whole": not cut, "image": hashlib.md5(data).hexdigest()[:12], "native": p["native"], "lines_s": spent,
             "lines": [{"text": l["text"], "bbox": [round(v, 1) for v in l["bbox"]], "score": round(l["score"], 3)} for l in lines]}

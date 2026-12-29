@@ -212,7 +212,4 @@ LABELS = {
     "formula": "formula", "inline_formula": None, "image": "image", "header_image": "image",
     "footer_image": "image", "chart": "chart", "seal": "stamp", "table": "table",
     "header": "header", "footer": "footer", "number": "page_number",
-    # layout_cdla (fallback included in the image)
-    "title": "heading", "figure": "image", "figure_caption": "caption", "table_caption": "caption",
-    "equation": "formula",
 }

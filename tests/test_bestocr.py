@@ -496,7 +496,7 @@ def scanned(monkeypatch, client):
     monkeypatch.setattr(servers, "prepare", lambda spec: None)
     monkeypatch.setattr(llm, "chat", chat)
     found = [("image", [100, 100, 400, 300]), ("image", [100, 500, 400, 700]), ("text", [100, 800, 700, 860])]
-    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4", None))
+    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4"))
     monkeypatch.setattr(boxes, "complete", lambda img, blocks, *a: blocks)
     img = np.full((1100, 800, 3), 255, np.uint8)
     for _, (x1, y1, x2, y2) in found[:2]:
@@ -729,14 +729,14 @@ def test_no_usage_data_leaves_the_computer():
     assert os.environ["ORT_DISABLE_TELEMETRY"] == "1"
 
 
-def test_layout_model_that_cannot_be_downloaded(monkeypatch):
+def test_a_layout_model_that_is_not_there(monkeypatch, client, tmp_path):
+    """No other model takes its place, and nothing is downloaded without asking."""
     monkeypatch.setattr(layout, "_loaded", {})
-    monkeypatch.setattr(layout, "Cdla", lambda: "fallback")
-    monkeypatch.setattr(layout, "_download", lambda *a: (_ for _ in ()).throw(OSError("no network")))
-    assert layout.load("pp-doclayoutv3") == ("fallback", "layout_cdla", {"key": "layout_fallback", "args": {"model": "PP-DocLayoutV3"}})
-    monkeypatch.setattr(layout, "_download", lambda *a: (_ for _ in ()).throw(servers.Cancelled()))
-    with pytest.raises(servers.Cancelled):  # stopped by the user during the download
-        layout.load("pp-doclayoutv3")
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(layout.httpx, "stream", lambda *a, **k: pytest.fail("it must not be downloaded"))
+    lay = {"doc": "d", "options": {"layout": "pp-doclayoutv3"}, "status": "running"}
+    engine._guarded(lay, lambda: layout.detect(np.zeros((100, 100, 3), np.uint8), "pp-doclayoutv3"))
+    assert lay["status"] == "error" and lay["error"] == {"key": "model_missing", "args": {"model": "PP-DocLayoutV3"}}
 
 
 def test_boxes_are_corrected_and_only_the_changed_ones_are_read_again(scanned):
@@ -1148,7 +1148,7 @@ def test_a_picture_asked_for_comes_before_the_others(monkeypatch, result):
 
     found = [("image", [100, 100, 400, 300]), ("image", [100, 500, 400, 700]), ("image", [100, 800, 700, 860])]
     url = f"/api/documents/{result.doc}/layout"
-    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4", None))
+    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4"))
     result.client.post(url, json={"dpi": 100})
     assert _finished(lambda: result.client.get(url).json())["status"] == "done"
     monkeypatch.setattr(llm, "chat", during)
@@ -1930,8 +1930,8 @@ def test_layout_models_are_downloaded_when_asked(monkeypatch, client, tmp_path):
     going.set()
     assert until(lambda m: m["pull"] is None) and not shown()["ready"]  # stopped, no error to show
     client.post(address)
-    assert until(lambda m: m["ready"]) and layout._download(spec).read_bytes() == data
-    layout._download(spec).unlink()
+    assert until(lambda m: m["ready"]) and layout.path_of(spec).read_bytes() == data
+    layout.path_of(spec).unlink()
     monkeypatch.setitem(spec, "sha256", "another")
     client.post(address)
     assert until(lambda m: m["pull"]["state"] == "error") and not shown()["ready"]
@@ -2074,7 +2074,7 @@ def captioned(monkeypatch, result):
     monkeypatch.setattr(config, "DECIDER", config.DECIDERS[JEV])
     result.read = partial(result.read, decider=JEV)
     found = [("image", [100, 100, 400, 300]), ("text", [420, 180, 620, 220]), ("image", [100, 500, 400, 700]), ("text", [420, 580, 620, 620])]
-    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4", None))
+    monkeypatch.setattr(boxes.layout, "detect", lambda *a: ([{"type": k, "raw": k, "bbox": b, "score": 0.9} for k, b in found], "PP-DocLayoutV4"))
     img = np.full((1100, 800, 3), 255, np.uint8)
     for k, (x1, y1, x2, y2) in found:
         cv2.rectangle(img, (x1 + 5, y1 + 5), (x2 - 5, y2 - 5), (90, 120, 160), -1) if k == "image" else cv2.putText(img, "Una didascalia", (x1, y2 - 10), 0, 0.7, (0, 0, 0), 2)
@@ -2115,7 +2115,7 @@ def test_captions_can_be_told_by_their_position_only(monkeypatch, captioned):
 
 
 def test_the_models_that_help_take_turns_in_the_memory(monkeypatch, captioned, judges):
-    freed, first, second = [], *config.DECIDERS
+    freed, first = [], next(iter(config.DECIDERS))
     monkeypatch.setattr(servers, "_unload", lambda url, specs: url == config.DMR_URL and freed.append([s["model"] for s in specs]))
     r, reader = captioned.read(decider=first, similarity="pp-ocrv6"), config.MODELS["glm-ocr"]["ref"]
     writer, all_ = config.DESCRIPTOR["ref"], {m["ref"] for group in (config.MODELS, config.DESCRIPTORS, config.DECIDERS) for m in group.values() if m.get("url") == config.DMR_URL}
@@ -2500,7 +2500,6 @@ def test_underlined_words(tmp_path):
 
 
 def test_the_edge_of_a_frame_is_not_an_underline():
-    from PIL import Image
     img, page = _sheet([(200, [("Totale da pagare entro il mese", "")], "", True)], True)
     y = int(page["blocks"][0]["bbox"][3]) - 4
     img = img.copy()

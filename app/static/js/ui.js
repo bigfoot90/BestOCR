@@ -33,7 +33,7 @@ export function save(blob, name) {
 }
 
 let closeCurrent = null;
-export function closeMenu() { closeCurrent?.(); }
+function closeMenu() { closeCurrent?.(); }
 
 /**
  * Menu at a point, or below a button.

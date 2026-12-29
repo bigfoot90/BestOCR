@@ -6,10 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && python3 -m venv /venv
 WORKDIR /srv
 COPY requirements.txt .
-# rapidocr asks for opencv-python, which brings Qt and needs OpenGL: the build without windows takes its place.
-RUN pip install --no-cache-dir -r requirements.txt \
-    && pip uninstall -y opencv-python opencv-python-headless \
-    && pip install --no-cache-dir --no-deps $(grep opencv requirements.txt)
+RUN pip install --no-cache-dir -r requirements.txt
 COPY bestocr bestocr
 COPY static static
 RUN useradd -m bestocr && mkdir /data && chown bestocr /data

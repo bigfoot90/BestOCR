@@ -1,6 +1,5 @@
 """Layout models on onnxruntime (see models.yaml) and classic line OCR (RapidOCR)."""
 import hashlib
-import logging
 import threading
 
 import cv2
@@ -8,11 +7,9 @@ import httpx
 import numpy as np
 
 from . import config, servers
-from .messages import msg
+from .messages import AppError
 
-log = logging.getLogger("bestocr")
 _lock = threading.Lock()
-_fetching = threading.Lock()  # one download at a time: they write the same file
 _loaded = {}  # the detector in memory: {id, detector}
 _lines = None
 
@@ -32,16 +29,11 @@ def pull(spec):
     return servers.background((None, spec["name"]), job)
 
 
-def _download(spec, progress=lambda percent: None):
+def _download(spec, progress):
     """Downloads the ONNX model once and checks its hash."""
-    with _fetching:
-        return _fetch(spec, progress)
-
-
-def _fetch(spec, progress):
     path = path_of(spec)
     if path.exists():
-        return path
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp, h, got = path.with_suffix(".tmp"), hashlib.sha256(), 0
     with httpx.stream("GET", spec["url"], follow_redirects=True, timeout=httpx.Timeout(20, read=120)) as r:
@@ -57,7 +49,6 @@ def _fetch(spec, progress):
         tmp.unlink()
         raise RuntimeError("layout model hash mismatch")
     tmp.replace(path)
-    return path
 
 
 class Detector:
@@ -138,42 +129,23 @@ class Detector:
         return [((d[:4] - (px // 2, py // 2) * 2) / k, d[5], d[4]) for d in det[det[:, 4] > self.spec["score"]]]
 
 
-class Cdla:
-    def __init__(self):
-        from rapid_layout import EngineType, ModelType, RapidLayout
-        self.m = RapidLayout(model_type=ModelType.PP_LAYOUT_CDLA, conf_thresh=0.4, engine_type=EngineType.ONNXRUNTIME,
-                             engine_cfg={"intra_op_num_threads": config.THREADS})
-
-    def __call__(self, img):
-        r = self.m(img)
-        return list(zip(r.boxes, r.class_names, r.scores)) if r.boxes is not None else []
-
-
-def load(model, progress=lambda percent: None):
-    """Returns (detector, name, warning). Only the last one used stays in memory. If the download fails, the fallback model is used."""
+def load(model):
+    """Returns (detector, name). Only the last one used stays in memory."""
     spec = config.layout(model)
     with _lock:
         if _loaded.get("id") != spec["id"]:
-            try:
-                path = _download(spec, progress)
-                _loaded.clear()
-                _loaded.update(id=spec["id"], detector=Detector(spec, path))
-            except servers.Cancelled:
-                raise
-            except Exception as e:
-                log.warning("%s not available (%s): using the fallback model", spec["name"], e)
-                if _loaded.get("id") != "cdla":
-                    _loaded.clear()
-                    _loaded.update(id="cdla", detector=Cdla())
-                return _loaded["detector"], "layout_cdla", msg("layout_fallback", model=spec["name"])
-        return _loaded["detector"], spec["name"], None
+            if not path_of(spec).exists():
+                raise AppError("model_missing", model=spec["name"])
+            _loaded.clear()
+            _loaded.update(id=spec["id"], detector=Detector(spec, path_of(spec)))
+        return _loaded["detector"], spec["name"]
 
 
-def detect(img, model, progress=lambda percent: None):
-    """Blocks [{type, raw, bbox, score}] in reading order, detector name, warning. progress: percentage of the download, if there is one."""
+def detect(img, model):
+    """Blocks [{type, raw, bbox, score}] in reading order, and the name of the detector."""
     H, W = img.shape[:2]
     out = []
-    detector, name, warning = load(model, progress)
+    detector, name = load(model)
     for box, raw, score in detector(img):
         x1, y1, x2, y2 = (float(v) for v in box[:4])
         if raw == "margin":  # headers and footers in one class
@@ -185,7 +157,7 @@ def detect(img, model, progress=lambda percent: None):
         if box[2] - box[0] < 6 or box[3] - box[1] < 6:
             continue
         out.append({"type": kind, "raw": raw, "bbox": box, "score": float(score)})
-    return dedupe(out), name, warning
+    return dedupe(out), name
 
 
 def inside(a, b):

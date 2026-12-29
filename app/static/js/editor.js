@@ -157,7 +157,7 @@ export function undo(back = true) {
   changed(page);
   app.show(page.n);
 }
-export function setType(type) {
+function setType(type) {
   const b = selected();
   if (!b || b.type === type) return;
   const page = home();
