@@ -172,6 +172,7 @@
     "captions_by_position": "Didascalie cercate solo in base alla posizione: {detail}.",
     "descriptions_skipped": "Descrizioni non generate: {detail}.",
     "extras_cancelled": "Verifica o descrizioni interrotte: il documento è completo, con le sole descrizioni già pronte.",
+    "model_failed": "{model} non ha letto {count} riquadri su {total}. Il testo viene dall'OCR classico, più rapido ma meno preciso, che non legge tabelle e formule. Motivo: {detail}",
     "descriptions_failed": "{count} descrizioni non generate per errore del modello.",
     "has_caption": "Non generata: il documento ha già una didascalia",
     "not_a_picture": "Si possono descrivere solo gli elementi rimasti come immagine nel documento.",

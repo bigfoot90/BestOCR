@@ -40,7 +40,7 @@ function notices() {
     if (S.run.error) add(message(S.run.error), true);
     if (outdated()) contentOnly() ? add(t("outdated_content"), false, [t("go_document"), () => go("document")]) : add(t("outdated"), false, [t("go_boxes"), () => go("boxes")]);
     const missing = !active(S.run) && S.run.undescribed;
-    for (const w of S.run.warnings) add(message(w), false, missing && DESCRIBING.includes(w.key) ? [t("describe_missing"), () => describeAll()] : null);
+    for (const w of S.run.warnings) add(message(w), w.key === "model_failed", missing && DESCRIBING.includes(w.key) ? [t("describe_missing"), () => describeAll()] : null);
   }
   $("notices").replaceChildren(...list.filter(({text}) => !S.dismissed.has(text)).map(({text, error, action}) =>
     el("div", {className: `notice${error ? " error" : ""}`}, el("span", {}, text), ...(action ? [el("button", {className: "act", onclick: action[1]}, action[0])] : []),

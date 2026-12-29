@@ -1161,6 +1161,18 @@ def test_pictures_of_whole_pages_can_be_pointed_at(result):
     assert result.client.get(f"/api/runs/{r.id}/crops/p1b2.png").headers["content-type"] == "image/png"
 
 
+def test_a_model_that_does_not_read_is_declared(monkeypatch, scanned):
+    client, doc, *_ = scanned
+    broken = servers.ModelError("server_status", server="http://gpu", status=500, detail="Unsupported device")
+    monkeypatch.setattr(llm, "chat", lambda *a, **k: (_ for _ in ()).throw(broken))
+    r = _read(client, doc, descriptions=False)
+    shown = client.get(f"/api/runs/{r['id']}").json()
+    assert [b["status"] for b in shown["pages"][0]["blocks"] if b["type"] == "text"] == ["fallback"]  # the classic OCR reads in its place, in an instant
+    assert shown["warnings"] == [{"key": "model_failed", "args": {"model": "GLM-OCR", "count": 1, "total": 1, "detail": broken.message}}]
+    monkeypatch.setattr(llm, "chat", lambda *a, **k: {"text": "testo", "secs": 1, "tokens": 1, "gen_secs": 1, "truncated": False, "loop": False})
+    assert not _read(client, doc, descriptions=False)["warnings"]
+
+
 def test_models_that_read_the_formulas_of_structure(monkeypatch, scanned):
     client, doc, url, _ = scanned
     c, sent = engine.config, []

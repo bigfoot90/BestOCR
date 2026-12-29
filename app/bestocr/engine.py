@@ -391,6 +391,7 @@ def _process(run):
             if note := servers.prepare(spec):
                 run["warnings"].append(note)
 
+    asked, refused = 0, []
     for i, page in enumerate(run["pages"]):
         if page["ready"]:
             continue
@@ -422,7 +423,11 @@ def _process(run):
             remember(blocks)
             for j, b in enumerate(todo):
                 tick(msg("phase_block", page=i + 1, pages=n, item=j + 1, items=len(todo)), 100 * (i + j / len(todo)) / n)
-                _recognize(spec, img, b, stop, blocks)
+                asked += _prompt(spec, b) is not None
+                if why := _recognize(spec, img, b, stop, blocks):
+                    refused.append(why)
+                    # Said at the first one: the classic OCR reads in an instant, and it would look as if the model were fast.
+                    run["warnings"] = [w for w in run["warnings"] if w["key"] != "model_failed"] + [msg("model_failed", model=spec["name"], count=len(refused), total=asked, detail=refused[0])]
                 remember([b])
         remember(blocks)
         for b in blocks:
@@ -668,21 +673,30 @@ def _structure(url, path, blocks, language, formula, page=()):
                 _fallback(b)
 
 
+def _task(b):
+    return b["type"] if b["type"] in ("table", "formula", "stamp") else "text"
+
+
+def _prompt(spec, b):
+    """What a model is asked about a box, or None if it is not asked anything."""
+    return None if b["type"] in ("image", "chart", "signature") else spec["prompt"].get(_task(b))
+
+
 def _recognize(spec, img, b, stop, blocks=()):
-    kind = b["type"]
-    key = kind if kind in ("table", "formula", "stamp") else "text"
-    if kind in ("image", "chart", "signature") or key not in spec["prompt"]:
+    """Reads a box with the model. If its server refuses, the classic OCR takes its place and the reason is returned."""
+    if (prompt := _prompt(spec, b)) is None:
         b["status"] = "ok"  # the original crop is kept
         return
+    key = _task(b)
     try:
-        r = llm.chat(spec, imaging.crop(img, recon.text_area(b, blocks) if key == "text" else b["bbox"], 0 if key == "text" else 8), spec["prompt"][key],
+        r = llm.chat(spec, imaging.crop(img, recon.text_area(b, blocks) if key == "text" else b["bbox"], 0 if key == "text" else 8), prompt,
                      4096 if key == "table" else 2048, stop, loops=None if key == "table" else llm.looping)
     except servers.ModelError as e:
         b.update(status="failed", notes=[e.message])
         _fallback(b)
         if isinstance(e, servers.Unreachable):
             raise
-        return
+        return e.message
     b.update(status="ok", secs=round(r["secs"], 2), tokens=r["tokens"], gen_secs=round(r["gen_secs"], 3))
     if r["truncated"] or r["loop"]:
         b["notes"] = [msg("answer_truncated" if r["truncated"] else "loop_stopped")]
