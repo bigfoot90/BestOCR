@@ -21,7 +21,7 @@ LOCALE = "it"  # language of the interface and of the texts added to exported do
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 _REGISTRY = yaml.safe_load((Path(__file__).parent / "models.yaml").read_text("utf-8"))
-_HELPERS = [*_REGISTRY["deciders"], *_REGISTRY["descriptors"]]
+_HELPERS = [m for m in [*_REGISTRY["deciders"], *_REGISTRY["descriptors"]] if m.get("ref")]
 _FAMILIES = {m["id"] for group in ("models", "descriptors", "deciders", "similarities") for m in _REGISTRY[group] if m.get("ref")}
 JUDGE = "minicpm-ocr-jev"  # it can only tell whether two crops hold the same text
 PROBLEMS = []  # what cannot be used in the variables of the models, shown in the interface: [{"key", "args"}]
@@ -118,7 +118,8 @@ def _helpers(variable, value, job):
     """Models that describe the pictures or decide {reference: spec}."""
     common = _REGISTRY[job]
     other = lambda name: None if family(name) == JUDGE else {**common, **(_find(_HELPERS, name) or {})}
-    return {m["ref"]: m for m in _models(variable, value, [{**common, **m} for m in _REGISTRY[job + "s"]], other).values()}
+    found = _models(variable, value, [{**common, **m} for m in _REGISTRY[job + "s"]], other).values()
+    return {m["ref"]: m for m in ({**m, "ref": m.get("ref") or m["id"]} for m in found)}
 
 
 def descriptors(value=""):

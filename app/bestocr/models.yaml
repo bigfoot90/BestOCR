@@ -16,6 +16,10 @@
 # context    context tokens requested from DMR (its default value is lower). The other servers decide it by themselves
 # pixels     minimum and maximum number of pixels of the crop sent to the model
 models:
+  - id: pp-ocrv6
+    name: PP-OCRv6
+    kind: pipeline
+    engine: ocr
   - id: paddleocr-vl
     name: PaddleOCR-VL 1.8
     kind: vision
@@ -85,10 +89,6 @@ models:
       table: "Table Recognition:"
       formula: "Formula Recognition:"
       stamp: "Seal Recognition:"
-  - id: pp-ocrv6
-    name: PP-OCRv6
-    kind: pipeline
-    engine: ocr
 
 # Settings of a model of OCR_MODELS that matches none of the above. The requests are generic, because its official ones are not known.
 unlisted:
@@ -241,13 +241,16 @@ descriptors:
     size_gb: 3.38
 
 # Decision models: they choose which box is the caption of a figure when the position is not enough. The first one is chosen at start.
-# DECISION_MODELS replaces the list. The values under decider hold for every one of them.
+# DECISION_MODELS replaces the list. The values under decider hold for every one of them, except "position": no model, only the captions that
+# are clear from their place and their words.
 decider:
   engine: chat
   context: 8192
   pixels: [65536, 1003520]
   same: 0.4  # when it checks the words: below this probability the box is reported as different
 deciders:
+  - id: position
+    engine: position
   - id: jev-vision
     name: Jev-Vision 2B
     ref: hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M

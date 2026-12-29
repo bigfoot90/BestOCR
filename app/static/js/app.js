@@ -103,7 +103,7 @@ function fill(select, items) {
 }
 /** The models beside the one that reads: setting -> their list. */
 const HELPERS = {descriptor: "descriptors", decider: "deciders", similarity: "similarities"};
-const helpers = (id) => S.conf[HELPERS[id] || `${id}s`].map((m) => ({...m, value: HELPERS[id] && id !== "similarity" ? m.ref : m.id, name: m.name || t(`similarity_${m.id}`)}));
+const helpers = (id) => S.conf[HELPERS[id] || `${id}s`].map((m) => ({...m, value: HELPERS[id] && id !== "similarity" ? m.ref : m.id, name: m.name || t(`${id}_${m.id}`)}));
 const everyModel = () => [...S.conf.models, ...["layout", "formula", ...Object.keys(HELPERS)].flatMap(helpers)];
 const chosenOf = ({id, value}) => helpers(id).find((m) => m.value === value);
 const helper = (id) => chosenOf({id, value: $(id).value});

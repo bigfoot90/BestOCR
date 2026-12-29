@@ -852,9 +852,13 @@ def _decide(run, page, b, sure=False):
     state = {"description": ""}
     if _wanted(run, page, b):
         state["description"] = b.get("desc_made", {}).get(_writer(run, b), "")
-        # A picture already described is in doubt only if its caption was looked for by another model.
-        if not sure and not whole(run) and (not state["description"] or b.get("caption_made")) and not b.get("desc_hand") and b["type"] in ("image", "chart") \
-                and not b.get("caption") and b.get("caption_conf") is None and captions.candidates(b, page["blocks"], page):
+        # A picture already described is in doubt only if its caption was looked for in another way.
+        doubt = (not sure and not whole(run) and (not state["description"] or b.get("caption_made")) and not b.get("desc_hand") and b["type"] in ("image", "chart")
+                 and not b.get("caption") and b.get("caption_conf") is None and captions.candidates(b, page["blocks"], page))
+        if doubt and decider(run)["engine"] == "position":  # the rule has not found it: that is the answer
+            b.setdefault("caption_made", {})["position"] = [None, None]
+            doubt = False
+        if doubt:
             state["desc_doubt"] = True
         elif not state["description"]:
             state["desc_pending"] = True

@@ -316,7 +316,7 @@ def layout_thumb(i: str, n: int):
 
 
 class Options(BaseModel):
-    model: str = "paddleocr-vl"
+    model: str = next(iter(config.MODELS))
     descriptions: bool = True
     descriptor: str = config.DESCRIPTOR["ref"]
     decider: str = config.DECIDER["ref"]  # looks for the captions of the pictures to describe
