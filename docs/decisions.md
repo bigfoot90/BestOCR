@@ -25,7 +25,7 @@ After a correction only the changed boxes are read and checked again, because th
 
 ### The layout model is separate, and there are ten
 
-A detector made only for this finds the boxes in about a second. [Ten were measured](models.md#layout-models) and PP-DocLayoutV4 won, but the others stay as choices, because a kind of document may suit another one. Two were left out for their licence. One is already inside the image, without a download, and works only for programs that use the API when the chosen model cannot arrive. It is not in the list: on the same 48 pages it put 83% of the ink in the right box against 97%, with 0.40 of the boxes found against 0.86. Signatures are found with rules on the ink, because none of them has a class for signatures.
+A detector made only for this finds the boxes in about a second. [Ten were measured](models.md#layout-models) and PP-DocLayoutV4 won, but the others stay as choices, because a kind of document may suit another one. Two were left out for their licence. Signatures are found with rules on the ink, because none of them has a class for signatures.
 
 ### Why PP-OCRv6 is there too
 
@@ -102,13 +102,12 @@ Before, there was a variable for the address of each service. One address for ea
 
 ## Three places where models run
 
-One would be simpler, but none of them runs everything:
+One would be simpler, but none of the three runs everything:
 
 | Where | Why |
 |---|---|
 | Docker Model Runner | the vision models. It is a plugin of Docker, installed and updated with it, and the models can be used by other programs too |
 | `structure` container | PP-StructureV3 is not one model but a chain of small ones, on PaddlePaddle. With onnxruntime its documentation asks to turn the formulas off. It is apart from the app because its image weighs 1.7 GB, and because in this way its memory can be freed |
-| `llama-cpu` container | the models that the graphics card used by Docker Model Runner cannot run, such as Qwen3-VL on an old Intel one. The app does not move a model to the processor by itself: who installs it decides, by writing the address |
 | `jev` container | MiniCPM-OCR Jev answers only on the endpoint `/v1/systemone` of llama.cpp, which [Docker Model Runner does not forward](models.md#decision-models-and-docker-model-runner). The container uses the llama.cpp already inside the image of Docker Model Runner, so there is no other program to build. It can run the other vision models too, if you write its address before them |
 
 The layout models and PP-OCRv6 are light and always needed, so they run inside the app, on onnxruntime.

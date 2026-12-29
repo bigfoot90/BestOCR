@@ -24,11 +24,13 @@ docker compose up -d --build
 docker model pull hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF
 # Only for the content mode:
 docker model pull hf.co/prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K
+# Only for the descriptions:
+docker model pull ai/qwen3-vl:2B-UD-Q4_K_XL
 # Only to have a model look for the captions of the pictures:
 docker model pull hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
 ```
 
-The first step lists the models that are missing and downloads them [when you confirm](using-the-app.md#models-to-download): about 140 MB for the layout, 1.1 GB for PP-StructureV3 with its formulas, 1 to 2 GB for each of those that read, describe and decide. The containers `llama-cpu` and `jev` use the image of Docker Model Runner, 355 MB if it is not on the computer yet. After that the network is no longer needed. Documents never leave the computer, unless you write [the address of another one](configuration.md#where-the-models-run) before a model, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
+The first step lists the models that are missing and downloads them [when you confirm](using-the-app.md#models-to-download): about 140 MB for the layout, 1.1 GB for PP-StructureV3 with its formulas, 1 to 2 GB for each of those that read, describe and decide. The container `jev` uses the image of Docker Model Runner, 355 MB if it is not on the computer yet. After that the network is no longer needed. Documents never leave the computer, unless you write [the address of another one](configuration.md#where-the-models-run) before a model, and the usage statistics that onnxruntime sends to Microsoft by default are turned off.
 
 ## Read a document
 

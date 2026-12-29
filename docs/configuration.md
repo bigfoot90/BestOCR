@@ -49,7 +49,7 @@ For example, one model for the boxes, two that read, one that describes, one for
 ```bash
 LAYOUT_MODELS=pp-doclayoutv4
 OCR_MODELS=paddleocr-vl,pp-structurev3
-DESCRIPTION_MODELS=http://llama-cpu:8003@qwen3-vl-2b
+DESCRIPTION_MODELS=ai/qwen3-vl:2B-UD-Q4_K_XL
 DECISION_MODELS=hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M
 SIMILARITY_MODELS=image,http://jev:8002@minicpm-ocr-jev
 ```
@@ -79,14 +79,14 @@ DECISION_MODELS=hf.co/mradermacher/Jev-Vision-2B-GGUF:Q4_K_M,http://jev:8002@ai/
 OCR_MODELS=https://gpu.example.com:5000@paddleocr-vl,paddleocr-vl
 ```
 
-Without an address a model runs on Docker Model Runner of this computer, except those that have their own container: `pp-structurev3`, on `http://structure:8001`, `minicpm-ocr-jev`, on `http://jev:8002`, and Qwen3-VL, on [`http://llama-cpu:8003`](#the-container-llama-cpu). If the same model is on two servers, the interface adds the address to the name of the second one.
+Without an address a model runs on Docker Model Runner of this computer, except the two that it cannot run: `pp-structurev3`, on `http://structure:8001`, and `minicpm-ocr-jev`, on `http://jev:8002`. If the same model is on two servers, the interface adds the address to the name of the second one.
 
 The app recognises the kind of server by itself:
 
 | Server | Download from the interface | Context |
 |---|---|---|
 | Docker Model Runner, here or on another computer | yes | [set by the app](#model-context-in-dmr) |
-| llama.cpp started without a model, as the containers `llama-cpu` and `jev` | yes, from Hugging Face. For the `ai/` models of the lists it takes the same files from there | the one of its command: 8192 tokens for both |
+| llama.cpp started without a model, as the container `jev` | yes, from Hugging Face. For the `ai/` models of the lists it takes the same files from there | the one of its command: 8192 tokens for `jev` |
 | Any other with the chat of OpenAI (`/v1/chat/completions`), such as vLLM or llama.cpp started with its model | no: start it with the model you want | the one it was started with: at least 8192 tokens, 16384 for PaddleOCR-VL |
 | The `structure` service, only for `pp-structurev3` | yes, with the model of the formulas | - |
 
@@ -98,24 +98,6 @@ The app recognises the kind of server by itself:
 
 ![Models on three servers. One does not answer, and the notice is about an entry that cannot be used](images/servers.png)
 
-## The container llama-cpu
-
-`llama-cpu` is a llama.cpp server that works on the processor only. A graphics card can be unable to run some models, for example an old Intel one whose Vulkan driver has no 16-bit storage: llama.cpp then stops with `Unsupported device`. Those models go here, and Docker Model Runner keeps the others and its settings. Qwen3-VL, which writes the descriptions, is here from the start.
-
-- **Which models**: any of `OCR_MODELS`, `DESCRIPTION_MODELS`, `DECISION_MODELS` and `SIMILARITY_MODELS`, with `http://llama-cpu:8003@` in front of its name. The app never moves a model by itself.
-- **Download**: from the interface, as for Docker Model Runner. The files come from Hugging Face.
-- **Memory**: one model at a time, about 3 GB for Qwen3-VL 2B while it works. It leaves the memory after 60 seconds without requests. With `--models-max 2` in the command of the container two stay loaded together.
-- **Context**: 8192 tokens for every model. To run PaddleOCR-VL here, `--ctx-size 16384` is the value of its guide.
-- **Processor only**: `--device none`, in the command of the container, keeps every model away from the graphics card. The image is the one of `jev`, which can use a card through Vulkan.
-
-For example, GLM-OCR on the processor, beside the models on Docker Model Runner:
-
-```bash
-OCR_MODELS=paddleocr-vl,http://llama-cpu:8003@glm-ocr
-```
-
-To take Qwen3-VL back to Docker Model Runner: `DESCRIPTION_MODELS=http://model-runner.docker.internal:12434@qwen3-vl-2b`. The same address works in `DECISION_MODELS`.
-
 ## Model context in DMR
 
 DMR gives each model a context of 4096 tokens, too few for tables and dense pages. The app sets the right value by itself, right before each run, with a call to `POST /engines/_configure`:
@@ -126,11 +108,12 @@ DMR gives each model a context of 4096 tokens, too few for tables and dense page
 | MiniCPM-OCR 1.0 | 8192 | official guide |
 | GLM-OCR | 8192 | our choice |
 | Xiaomi-OCR-0 | 8192 | our choice: enough for the largest image of a page and 6000 tokens of text. The guide uses 16384 with vLLM |
+| Qwen3-VL 2B and 4B | 8192 | our choice |
 | Jev-Vision 2B, and the other decision models | 8192 | our choice |
 
-To change it, edit `context` in `app/bestocr/models.yaml` and rebuild the image. A larger context uses more RAM. The models of [`llama-cpu`](#the-container-llama-cpu) have the one of its command.
+To change it, edit `context` in `app/bestocr/models.yaml` and rebuild the image. A larger context uses more RAM.
 
-DMR would also keep every model in memory for five minutes after its last answer. At each run the app frees those it does not need, with `POST /engines/unload`: only the model that reads the text and the one about to work, such as the one that looks for the captions, stay. llama.cpp would also keep the images and answers already done, up to 8 GB for each model, in case they are asked again. Here every image is new, so the app sets `--cache-ram 0`.
+DMR would also keep every model in memory for five minutes after its last answer. At each run the app frees those it does not need, with `POST /engines/unload`: only the model that reads the text and the one about to work, such as the one that describes the pictures, stay. llama.cpp would also keep the images and answers already done, up to 8 GB for each model, in case they are asked again. Here every image is new, so the app sets `--cache-ram 0`.
 
 To set it by hand, for example when using the model outside the app:
 
