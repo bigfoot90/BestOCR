@@ -44,7 +44,7 @@ class Server:
 
 
 _seen = {}  # address -> how the server was, the last time it answered
-pulls = {}  # (address, model) -> {"state": "running" | "done" | "error", "percent", "error"}
+pulls = {}  # (address, model) -> {"state": "running" | "done" | "error", "percent", "error"}. No address for the models of the app
 
 
 def _local(url):
@@ -162,25 +162,35 @@ def where(spec):
 # ---- Downloads ----
 def pull(spec):
     """Downloads a model in the background: `pulls` tells how far it is."""
-    key = spec["url"], spec["model"]
-    if pulls.get(key, {}).get("state") == "running":
-        return pulls[key]
     if (seen := look(spec["url"])) is None:
         raise Unreachable("server_silent", server=config.shown(spec["url"]))
     if not seen.pulls:
         raise ModelError("model_not_served", model=spec["name"], server=config.shown(spec["url"]))
+
+    def job(state):
+        (_pull_dmr if seen.kind == "dmr" else _pull_router)(spec, state)
+        if not ready(spec):
+            raise ModelError("pull_missing")
+
+    return background((spec["url"], spec["model"]), job)
+
+
+def background(key, job):
+    """Starts job(state), which downloads a model, unless it is already going on. Returns its state."""
+    if pulls.get(key, {}).get("state") == "running":
+        return pulls[key]
     state = pulls[key] = {"state": "running", "percent": 0, "error": None}
 
     def work():
         try:
-            (_pull_dmr if seen.kind == "dmr" else _pull_router)(spec, state)
-            if not ready(spec):
-                raise ModelError("pull_missing")
+            job(state)
             state.update(state="done", percent=100)
+        except Cancelled:
+            pass
         except ModelError as e:
             state.update(state="error", error=e.message)
         except Exception as e:  # otherwise it would look as if it were still going on
-            log.exception("Download of %s failed", spec["model"])
+            log.exception("Download of %s failed", key[1])
             state.update(state="error", error=msg("unexpected", detail=str(e) or type(e).__name__))
         if state.get("stopped"):
             pulls.pop(key, None)
@@ -190,14 +200,15 @@ def pull(spec):
 
 
 def stop(spec):
-    """Stops the download of a model. llama.cpp keeps what has arrived and goes on from there the next time, DMR starts again."""
-    state = pulls.get((spec["url"], spec["model"]), {})
+    """Stops the download of a model. llama.cpp keeps what has arrived and goes on from there the next time, the others start again."""
+    url = spec.get("url") if spec.get("model") else None
+    state = pulls.get((url, spec["model"] if url else spec["name"]), {})
     if state.get("state") != "running":
         return
-    state["stopped"] = True  # DMR stops when nobody listens any more
-    if (seen := look(spec["url"])) and seen.kind == "router":
+    state["stopped"] = True  # DMR stops when nobody listens any more, and so do the downloads of the app
+    if url and (seen := look(url)) and seen.kind == "router":
         try:
-            call("POST", spec["url"], "/models/unload", 60, json={"model": _on_hugging_face(spec)})
+            call("POST", url, "/models/unload", 60, json={"model": _on_hugging_face(spec)})
         except ModelError:
             pass  # it has just ended
 

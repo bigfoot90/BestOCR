@@ -1,6 +1,7 @@
 """Tests without models: conversions, reconstruction, exports and API. Run: pytest tests
 
 Italian and Polish strings are sample documents, not messages."""
+import hashlib
 import io
 import json
 import os
@@ -1168,7 +1169,7 @@ def test_models_that_read_the_formulas_of_structure(monkeypatch, scanned):
     assert list(c.formulas("PP-FormulaNet_plus-M, wrong,,unimernet")) == ["pp-formulanet-plus-m", "unimernet"]  # the names of PaddleOCR are good too
     assert {"key": "name_not_known", "args": {"variable": "FORMULA_MODELS", "model": "wrong", "names": ", ".join(every)}} in c.PROBLEMS
     monkeypatch.setattr(c, "FORMULAS", c.formulas("pp-formulanet-plus-m,unimernet"))
-    assert client.get("/api/config").json()["formulas"] == [{"id": "pp-formulanet-plus-m", "name": "PP-FormulaNet_plus-M"}, {"id": "unimernet", "name": "UniMERNet"}]
+    assert [(m["id"], m["name"]) for m in client.get("/api/config").json()["formulas"]] == [("pp-formulanet-plus-m", "PP-FormulaNet_plus-M"), ("unimernet", "UniMERNet")]
 
     class Answer:
         status_code = 200
@@ -1709,6 +1710,108 @@ def test_a_download_can_be_stopped(monkeypatch, client, server):
     assert until(lambda: servers.pulls[dmr["url"], dmr["model"]]["percent"] > 0)
     servers.stop(dmr)
     assert until(lambda: not servers.pulls)
+
+
+def test_layout_models_are_downloaded_when_asked(monkeypatch, client, tmp_path):
+    from contextlib import contextmanager
+    data, going = b"a model" * 100, threading.Event()
+    spec = {**config.LAYOUTS["pp-doclayoutv3"], "sha256": hashlib.sha256(data).hexdigest()}
+    monkeypatch.setattr(config, "LAYOUTS", {spec["id"]: spec})
+    monkeypatch.setattr(config, "DATA", tmp_path)
+
+    @contextmanager
+    def stream(*_, **__):
+        def parts(size):
+            yield data[:70]
+            going.wait(5)
+            yield data[70:]
+        yield types.SimpleNamespace(raise_for_status=lambda: None, headers={"content-length": str(len(data))}, iter_bytes=parts)
+
+    def until(test):
+        for _ in range(150):
+            if test(shown()):
+                return True
+            time.sleep(0.02)
+
+    monkeypatch.setattr(layout.httpx, "stream", stream)
+    shown, address = lambda: client.get("/api/config").json()["layouts"][0], "/api/layouts/pp-doclayoutv3/pull"
+    m = shown()
+    assert (m["name"], m["list"], m["size_gb"], m["up"], m["pulls"], m["ready"], m["pull"]) == ("PP-DocLayoutV3", "layouts", 0.131, True, True, False, None)
+    client.post(address)
+    assert until(lambda m: m["pull"]["percent"] == 10) and not shown()["ready"]
+    client.delete(address)
+    going.set()
+    assert until(lambda m: m["pull"] is None) and not shown()["ready"]  # stopped, no error to show
+    client.post(address)
+    assert until(lambda m: m["ready"]) and layout._download(spec).read_bytes() == data
+    layout._download(spec).unlink()
+    monkeypatch.setitem(spec, "sha256", "another")
+    client.post(address)
+    assert until(lambda m: m["pull"]["state"] == "error") and not shown()["ready"]
+
+
+@pytest.fixture
+def structure(monkeypatch, tmp_path):
+    """The service "structure" on a free port, with a program in place of the one that downloads its models. Yields its module and its address."""
+    import importlib.util
+    import uvicorn
+    spec = importlib.util.spec_from_file_location("structure_server", Path(__file__).parents[1] / "structure" / "server.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.look, module.find = servers.look, servers.find
+    monkeypatch.setattr(module, "HOME", tmp_path)
+    monkeypatch.setattr(module, "SIZES", {name: 1000 for name in module.SIZES})
+    monkeypatch.setattr(module, "FETCH", """
+import os, pathlib, sys, time
+for name in sys.argv[1:]:
+    new = pathlib.Path(os.environ["TMPDIR"], name)
+    new.mkdir()
+    (new / "half").write_bytes(b"0" * 500)
+    while not pathlib.Path(os.environ["HOME_OF_MODELS"], "go").exists():
+        time.sleep(0.01)
+    if name == "UniMERNet":
+        sys.exit("no network")
+    (new / "rest").write_bytes(b"0" * 500)
+    new.rename(pathlib.Path(os.environ["HOME_OF_MODELS"], "official_models", name))
+""")
+    monkeypatch.setenv("HOME_OF_MODELS", str(tmp_path))
+    (tmp_path / "official_models").mkdir()
+    service = uvicorn.Server(uvicorn.Config(module.app, port=0, log_level="warning"))
+    threading.Thread(target=service.run, daemon=True).start()
+    while not service.started:
+        time.sleep(0.01)
+    yield module, f"http://127.0.0.1:{service.servers[0].sockets[0].getsockname()[1]}"
+    for p in module.downloads.values():
+        p.kill()
+    service.should_exit = service.force_exit = True
+
+
+def test_the_models_of_structure_are_downloaded_when_asked(monkeypatch, client, structure, scanned, tmp_path):
+    module, url = structure
+    monkeypatch.setattr(servers, "look", module.look); monkeypatch.setattr(servers, "find", module.find)  # the real ones
+    monkeypatch.setattr(config, "MODELS", config.ocr_models(f"{url}@pp-structurev3"))
+    shown = lambda group="models", i=0: client.get("/api/config").json()[group][i]
+
+    def until(test, *which):
+        for _ in range(300):
+            if test(shown(*which)):
+                return True
+            time.sleep(0.02)
+
+    m, f = shown(), shown("formulas")
+    assert (m["up"], m["pulls"], m["ready"], m["size_gb"]) == (True, True, False, 0.9) and (f["name"], f["up"], f["pulls"], f["ready"], f["size_gb"]) == ("PP-FormulaNet-S", True, True, False, 0.24)
+    client.post("/api/models/pp-structurev3/pull"); client.post("/api/formulas/pp-formulanet-s/pull"); client.post("/api/formulas/unimernet/pull")
+    parts = len(module.PARTS["PP-StructureV3"])
+    assert until(lambda m: m["pull"]["percent"] == round(50 / parts)) and until(lambda m: m["pull"]["percent"] == 50, "formulas")
+    client.delete("/api/formulas/pp-formulanet-s/pull")
+    assert until(lambda m: m["pull"] is None, "formulas") and not shown("formulas")["ready"] and "PP-FormulaNet-S" not in os.listdir(module.HOME / "official_models")
+    (tmp_path / "go").touch()
+    assert until(lambda m: m["ready"]) and until(lambda m: (m["pull"] or {}).get("state") == "error", "formulas", 5) and not shown("formulas", 5)["ready"]
+    _, doc, *_ = scanned
+    r = client.post(f"/api/documents/{doc}/runs", json={"model": "pp-structurev3"})  # it lacks the model of the formulas
+    assert r.status_code == 409 and r.json()["detail"]["args"]["model"] == "PP-FormulaNet-S"
+    client.post("/api/formulas/pp-formulanet-s/pull")
+    assert until(lambda m: m["ready"], "formulas")
 
 
 def test_models_that_look_for_captions_and_check_the_words():

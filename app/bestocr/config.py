@@ -89,7 +89,7 @@ def _models(variable, value, known, other):
                 _problem("model_not_suitable", variable=variable, model=name)
                 continue
             spec = {"id": short(name), "ref": name, "name": name.removeprefix("ai/").removeprefix("hf.co/"), "size_gb": None, **settings}
-        if spec.get("ref") or spec["engine"] == "structure":  # the others run inside the app
+        if spec.get("ref"):  # the others run inside the app
             spec = {**spec, "url": url or spec.get("url") or DMR_URL, "model": spec.get("ref")}
         found.setdefault((spec["id"], spec.get("url")), (url, spec))
     out, times = {}, Counter(i for i, _ in found)
@@ -172,9 +172,16 @@ SIMILARITIES = similarities(os.environ.get("SIMILARITY_MODELS", ""))
 DESCRIPTOR, DECIDER, SIMILARITY = (next(iter(models.values())) for models in (DESCRIPTORS, DECIDERS, SIMILARITIES))  # initial values in the interface
 
 
+def formula(model, server=None):
+    """A formula model, on the server of a model that uses it: without one, the first of the list."""
+    spec = FORMULAS.get(model) or next(iter(FORMULAS.values()))
+    server = server or next((m for m in MODELS.values() if m["engine"] == "structure"), None)
+    return {**spec, "url": server["url"], "model": spec["name"]} if server else spec
+
+
 def lists():
     """The models of the servers, by the job they are listed for."""
-    return {"models": MODELS, "descriptors": DESCRIPTORS, "deciders": DECIDERS, "similarities": SIMILARITIES}
+    return {"models": MODELS, "formulas": {k: formula(k) for k in FORMULAS}, "descriptors": DESCRIPTORS, "deciders": DECIDERS, "similarities": SIMILARITIES}
 
 
 # Kinds of content, in the order of the legend: box colour and internal types. Names are in the locale files.

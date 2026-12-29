@@ -12,13 +12,34 @@ from .messages import msg
 
 log = logging.getLogger("bestocr")
 _lock = threading.Lock()
+_fetching = threading.Lock()  # one download at a time: they write the same file
 _loaded = {}  # the detector in memory: {id, detector}
 _lines = None
 
 
+def path_of(spec):
+    return config.DATA / "models" / f"{spec['name']}.onnx"
+
+
+def pull(spec):
+    """Downloads a model in the background, as servers.pull does with those of the servers."""
+    def job(state):
+        def progress(percent):
+            state["percent"] = min(99, percent)
+            if state.get("stopped"):
+                raise servers.Cancelled
+        _download(spec, progress)
+    return servers.background((None, spec["name"]), job)
+
+
 def _download(spec, progress=lambda percent: None):
     """Downloads the ONNX model once and checks its hash."""
-    path = config.DATA / "models" / f"{spec['name']}.onnx"
+    with _fetching:
+        return _fetch(spec, progress)
+
+
+def _fetch(spec, progress):
+    path = path_of(spec)
     if path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)

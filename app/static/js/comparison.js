@@ -10,7 +10,7 @@ import {S, active, outdated, typeName} from "./state.js";
 import {$, el, postJSON} from "./ui.js";
 
 let app = null, shown = "";
-/** actions: {guard, pullRow(model), use(run id), watch(), progress(), differences(map)} */
+/** actions: {guard, lacking(model), pullRow(model), use(run id), watch(), progress(), differences(map)} */
 export const setupComparison = (actions) => { app = actions; };
 export const forgetComparison = () => { S.compared = null; shown = ""; };
 
@@ -21,7 +21,8 @@ function resultOf(model) {
   return runs.find((r) => r.id === S.run.id) || runs.findLast(active) || runs.findLast((r) => r.composed) || runs.at(-1);
 }
 const read = async (model, {descriptions, descriptor, decider, similarity, formula}) => S.doc.runs.push(await postJSON(`/api/documents/${S.doc.id}/runs`, {model, descriptions, descriptor, decider, similarity, formula, comparison: true}));
-const toRead = (m) => { const r = resultOf(m.id); return m.ready && !active(r) && !r?.composed; };
+const there = (m) => !app.lacking(m).length;
+const toRead = (m) => { const r = resultOf(m.id); return there(m) && !active(r) && !r?.composed; };
 const start = async () => {
   for (const m of S.conf.models.filter((x) => S.compared.has(x.id) && toRead(x))) await read(m.id, S.run.options);
   app.progress(); drawComparison(); app.watch();
@@ -33,7 +34,7 @@ function state(m) {
   if (r?.composed) return t("compare_ready");
   if (r?.status === "queued") return t("compare_queued");
   if (r?.status === "running") return t("compare_running", {percent: Math.round(r.progress)});
-  if (!m.ready) return t("compare_missing");
+  if (!there(m)) return t("compare_missing");
   return r?.error ? message(r.error) : t("compare_todo");
 }
 /** Models to choose from. The one of the result on screen may have been taken off the list since. */
@@ -45,10 +46,10 @@ export function drawComparison() {
   const toggle = (m) => { S.compared.has(m.id) ? S.compared.delete(m.id) : S.compared.add(m.id); drawComparison(); };
   const focus = document.activeElement?.dataset?.model;
   $("compare-models").replaceChildren(el("b", {}, t("compare_choose")), ...models.map((m) => {
-    const box = el("input", {type: "checkbox", checked: S.compared.has(m.id), disabled: m.id === S.run.model || !m.ready && !resultOf(m.id)?.composed, onchange: () => toggle(m)});
+    const box = el("input", {type: "checkbox", checked: S.compared.has(m.id), disabled: m.id === S.run.model || !there(m) && !resultOf(m.id)?.composed, onchange: () => toggle(m)});
     box.dataset.model = m.id;
     const label = el("label", {className: "check"}, box, el("span", {}, m.name, " ", el("small", {}, state(m))));
-    return m.ready ? label : el("span", {className: "check"}, label, ...app.pullRow(m));
+    return there(m) ? label : el("span", {className: "check"}, label, ...app.lacking(m).flatMap(app.pullRow));
   }), el("button", {className: "primary", hidden: !todo.length, disabled: outdated(), title: outdated() ? t("outdated") : "", onclick: app.guard(start)}, todo.length === 1 ? t("compare_start_one", {model: todo[0].name}) : t("compare_start_many", {count: todo.length})),
   el("p", {}, t("compare_same_boxes")));
   if (focus) document.querySelector(`[data-model="${focus}"]`)?.focus();

@@ -28,8 +28,8 @@ const DESCRIBING = ["descriptions_failed", "descriptions_skipped", "extras_cance
 function notices() {
   const list = [], add = (text, error = false, action = null) => list.push({text, error, action});
   if (S.error) add(S.error, true);
-  for (const m of S.conf ? once(everyModel().filter((x) => !x.ready && x.pull?.state === "error")) : []) add(failure(m), true, [t("retry"), guard(() => fetchModels([m]))]);
-  for (const name of arrived) add(success(name));
+  for (const m of S.conf ? once(everyModel().filter(failed)) : []) if (!listed.some((x) => same(x, m))) add(failure(m), true, [t("retry"), guard(() => fetchModels([m]))]);
+  if (arrived.size && $("needed").hidden) add(t("download_done", {models: [...arrived].join(", ")}));
   if (S.conf && !S.conf.dmr) add(t("dmr_missing", {url: S.conf.dmr_url}));
   for (const p of S.conf?.problems || []) add(message(p));
   const layout = S.layout;
@@ -65,11 +65,11 @@ const placePanel = () => {
 
 /* ---- Settings and models ---- */
 async function loadConf() {
-  const coming = S.conf ? everyModel().filter(loading) : [];
+  clearTimeout(refresh); refresh = 0;
+  const before = S.conf ? everyModel().filter((m) => !m.ready) : [];
   S.conf = await getJSON("/api/config");
-  if (!$("layout").options.length) {
+  if (!$("language").options.length) {
     await loadLocale(S.conf.locale);
-    for (const id of ["layout", "formula"]) $(id).replaceChildren(...S.conf[`${id}s`].map((m) => el("option", {value: m.id}, m.name)));
     $("language").replaceChildren(...S.conf.languages.map((l) => el("option", {value: l}, t(`languages.${l}`))));
     $("sheet").replaceChildren(...Object.entries(S.conf.sheets).map(([k, [w, h]]) => el("option", {value: k}, t("sheet_size", {name: t(`sheets.${k}`), width: w, height: h}))),
       el("option", {value: "custom"}, t("sheet_custom")));
@@ -79,18 +79,18 @@ async function loadConf() {
   if (!S.conf.models.some((m) => m.page)) S.mode = "faithful";
   const first = !$("model").value;
   modelOptions();
-  for (const id of Object.keys(HELPERS)) {
+  for (const id of ["layout", "formula", ...Object.keys(HELPERS)]) {
     const chosen = $(id).value, list = helpers(id);
     fill($(id), list.map((m) => modelOption(m.value, m)));
     $(id).value = chosen || list[0].value;
   }
   if (first) setReading(savedReading());
-  for (const m of coming) if (everyModel().some((x) => same(x, m) && x.ready)) arrived.add(m.name);
-  if (S.error && S.error === waiting?.text && !everyModel().some((m) => same(m, waiting.model) && loading(m))) S.error = "";
-  settings(); drawDownloads();
+  const got = before.filter((m) => everyModel().some((x) => same(x, m) && x.ready));
+  for (const m of got) if (loading(m)) arrived.add(m.name);
+  if (toDownload && chosenOf(toDownload).ready) { if (S.error === toDownload.text) S.error = ""; toDownload = null; }
+  settings();
   if (S.step === "compare") drawComparison();
-  clearTimeout(refresh);
-  if (everyModel().some(loading)) refresh = setTimeout(guard(loadConf, true), 2000);
+  if (pending?.go && S.step === "document" && !lacking().length && got.length) guard(resume)();
 }
 let refresh = 0;
 /** Fills a list only when something changes: it would close if it were open. */
@@ -98,12 +98,13 @@ function fill(select, items) {
   const wanted = el("select", {}, ...items);
   if (wanted.innerHTML !== select.innerHTML) select.replaceChildren(...wanted.childNodes);
 }
-/** The models that help the one that reads: setting -> their list. */
+/** The models beside the one that reads: setting -> their list. */
 const HELPERS = {descriptor: "descriptors", decider: "deciders", similarity: "similarities"};
-const helpers = (id) => S.conf[HELPERS[id]].map((m) => ({...m, value: id === "similarity" ? m.id : m.ref, name: m.name || t(`similarity_${m.id}`)}));
-const everyModel = () => [...S.conf.models, ...Object.keys(HELPERS).flatMap(helpers)];
-const helper = (id) => helpers(id).find((m) => m.value === $(id).value);
-let toDownload = null; // {id, value}: chosen beside a result but still to be downloaded. The setting goes back, the button to download it stays
+const helpers = (id) => S.conf[HELPERS[id] || `${id}s`].map((m) => ({...m, value: HELPERS[id] && id !== "similarity" ? m.ref : m.id, name: m.name || t(`similarity_${m.id}`)}));
+const everyModel = () => [...S.conf.models, ...["layout", "formula", ...Object.keys(HELPERS)].flatMap(helpers)];
+const chosenOf = ({id, value}) => helpers(id).find((m) => m.value === value);
+const helper = (id) => chosenOf({id, value: $(id).value});
+let toDownload = null; // {id, value, text}: chosen beside a result but not there. The setting goes back, the button to download it stays
 const modelOption = (value, m) => el("option", {value}, m.ready ? m.name : t(m.pulls ? "to_download" : "not_available", {name: m.name}));
 /** The models that can do what is wanted: not all of them can read a whole page. */
 function modelOptions() {
@@ -120,51 +121,100 @@ function pullRow(m) {
     m.size_gb ? t("download_model_size", {name: m.name, size: num(m.size_gb, 2)}) : t("download_model", {name: m.name}));
   return m.pull?.state === "error" ? [` ${t("download_failed", {detail: m.pull.error})}`, button] : [button];
 }
-const modelReady = () => currentModel().ready;
 
-/* ---- Downloads: they start by themselves for the models in use, and are always on screen ---- */
+/* ---- Models in use: what is missing is downloaded only when the user says so, and the first step does not go on without it ---- */
 const loading = (m) => !m.ready && m.pull?.state === "running" && !m.pull.stopped;
+const failed = (m) => !m.ready && m.pull?.state === "error";
 const same = (a, b) => a.ref === b.ref && a.server === b.server; // a model with two jobs is in two lists
 const once = (models) => models.filter((m, i) => models.findIndex((x) => same(x, m)) === i);
 const arrived = new Set(); // names of the models downloaded while the page is open
-const success = (name) => t("download_done", {model: name});
 const failure = (m) => t("download_failed_of", {model: m.name, detail: m.pull.error});
-/** The models used with the settings on screen or, given the setting that has just changed, only its own. */
-function inUse(changed) {
-  const describe = $("descriptions").checked, whole = contentOnly(), used = {model: true, descriptor: describe, decider: describe && !whole, similarity: !whole};
-  const ids = changed === "descriptions" ? ["descriptor", "decider"] : changed ? [changed] : Object.keys(used);
-  return ids.filter((id) => used[id]).map((id) => id === "model" ? currentModel() : helper(id));
+const gigabytes = (size) => t("gigabytes", {size: num(size, 2)});
+/** The models that a reader needs: PP-StructureV3 leaves the formulas to another one. */
+const parts = (m, formula = $("formula").value) => m.engine === "structure" ? [m, chosenOf({id: "formula", value: formula}) || helper("formula")] : [m];
+/** The models used with the settings on screen: [setting, model]. That of the layout has done its work after the first step. */
+function inUse(step = S.step) {
+  const describe = $("descriptions").checked, whole = contentOnly(), [reader, formula] = parts(currentModel());
+  return [["layout", step === "document" && !whole && helper("layout")], ["model", reader], ["formula", formula], ["descriptor", describe && helper("descriptor")],
+    ["decider", describe && !whole && helper("decider")], ["similarity", !whole && helper("similarity")]].filter(([, m]) => m);
 }
-/** Downloads the models that are missing, where their server can do it. */
+const lacking = (step) => once(inUse(step).map(([, m]) => m).filter((m) => !m.ready));
+/** The missing ones that the confirmation of the boxes would use: a result still valid is not read again. */
+function lackingHere() {
+  const run = upToDate(), kept = (id) => run && (["model", "formula"].includes(id) || run.options[id] === $(id).value && (id === "similarity" || run.options.descriptions && !run.undescribed));
+  return once(inUse().filter(([id, m]) => !m.ready && !kept(id)).map(([, m]) => m));
+}
+/** Downloads what is missing among these models, where their server can do it. */
 async function fetchModels(models) {
-  const absent = once(models.filter((m) => !m.ready && m.pulls && !loading(m)));
-  for (const m of absent) {
-    for (const text of [success(m.name), m.pull && failure(m)]) S.dismissed.delete(text); // the new outcome is to be seen
+  let error;
+  for (const m of once(models.filter((x) => !x.ready && x.pulls && !loading(x)))) {
+    if (failed(m)) S.dismissed.delete(failure(m)); // the new outcome is to be seen
     arrived.delete(m.name);
-    await postJSON(`/api/${m.list}/${m.id}/pull`);
+    try { await postJSON(`/api/${m.list}/${m.id}/pull`); } catch (e) { error = e; }
   }
-  if (absent.length) await loadConf();
+  await loadConf();
+  if (error) throw error;
 }
+const stopFetching = async (m) => {
+  if (pending) pending.go = false;
+  await request(`/api/${m.list}/${m.id}/pull`, {method: "DELETE"});
+  await loadConf();
+};
+/** A model and where it is: arriving, there, to be downloaded, or out of reach. job: what it is for, in the list of the first step, which has one button for all of them. */
+function modelRow(m, job = "") {
+  const name = m.size_gb ? `${m.name} (${gigabytes(m.size_gb)})` : m.name, say = (text, className = "") => el("em", {className, title: text}, text);
+  const [state, ...shown] = loading(m) ? ["loading", el("progress", {max: 100, value: m.pull.percent, ariaLabel: t("download_of", {model: m.name})}), el("b", {}, `${m.pull.percent}%`),
+      el("button", {className: "flat", title: t("download_stop"), onclick: guard(() => stopFetching(m))}, t("cancel"))]
+    : m.ready ? ["ready", say(t("model_ready"), "ok")]
+    : !m.up ? ["silent", say(t(m.server === S.conf.dmr_url ? "server_down" : "server_missing", {server: m.server}), "bad")]
+    : !m.pulls ? ["absent", say(t("not_served", {name: m.name, server: m.server}), "bad")]
+    : [`missing ${failed(m) && t("download_failed", {detail: m.pull.error})}`, failed(m) ? say(t("download_failed", {detail: m.pull.error}), "bad") : say(t("model_missing_here")),
+      ...job && !failed(m) ? [] : [el("button", {onclick: guard(() => fetchModels([m]))}, t(failed(m) ? "retry" : "download"))]];
+  const row = el("div", {className: "progress"}, el("span", {title: name}, name, ...job ? [el("small", {}, job)] : []), ...shown);
+  row.dataset.key = [name, job, state].join("|");
+  return row;
+}
+/** Shows the rows. When only the percentages change the old ones stay, with the focus and the click they may be receiving. */
+function putRows(box, rows) {
+  const old = [...box.children];
+  if (old.length !== rows.length || old.some((r, i) => r.dataset.key !== rows[i].dataset.key)) { box.replaceChildren(...rows); return; }
+  old.forEach((r, i) => {
+    for (const tag of ["progress", "b"]) if (r.querySelector(tag)) Object.assign(r.querySelector(tag), tag === "b" ? {textContent: rows[i].querySelector(tag).textContent} : {value: rows[i].querySelector(tag).value});
+  });
+}
+let listed = []; // models with a row on screen
+/** Above every step: what is arriving, and what is missing to go on. The first step has its own list. */
 function drawDownloads() {
-  $("downloads").replaceChildren(...once(everyModel().filter(loading)).map((m) => {
-    const name = m.size_gb ? t("download_of_size", {model: m.name, size: num(m.size_gb, 2)}) : t("download_of", {model: m.name});
-    return el("div", {className: "progress"}, el("span", {}, name), el("progress", {max: 100, value: m.pull.percent, ariaLabel: name}), el("b", {}, `${m.pull.percent}%`),
-      el("button", {className: "flat", title: t("download_stop"), onclick: guard(async () => { await request(`/api/${m.list}/${m.id}/pull`, {method: "DELETE"}); await loadConf(); })}, t("cancel")));
-  }));
+  const wanted = S.step === "document" ? [] : [...S.step === "boxes" ? lackingHere() : [], ...toDownload ? [chosenOf(toDownload)] : []], here = drawNeeded();
+  const above = once([...wanted, ...everyModel().filter(loading)]).filter((m) => !m.ready && !here.some((x) => same(x, m)));
+  putRows($("downloads"), above.map((m) => modelRow(m)));
+  listed = [...here, ...above];
+  // It looks again while something arrives, or when a server has to be started.
+  const pause = everyModel().some(loading) ? 2000 : wanted.concat(here).some((m) => !m.up) ? 5000 : 0;
+  if (pause && !refresh) refresh = setTimeout(guard(async () => { try { await loadConf(); } catch (e) { refresh = 0; drawDownloads(); throw e; } }, true), pause);
 }
-let waiting = null; // {model, text}: download that stops what the user asked for
-function wait(model) {
-  waiting = {model, text: t("model_downloading", {model: model.name})};
-  throw new Error(waiting.text);
+/** In the first step, the models that the settings ask for, if any is missing. Returns those shown. */
+function drawNeeded() {
+  const absent = S.step === "document" ? lacking() : [], box = $("needed");
+  box.hidden = S.step !== "document" || !!S.uploading || !absent.length && !pending;
+  if (box.hidden) return [];
+  const used = inUse().filter(([id, m]) => m.server || id === "layout"), models = once(used.map(([, m]) => m)), idle = absent.filter((m) => m.pulls && !loading(m)), sizes = idle.map((m) => m.size_gb);
+  $("needed-title").textContent = t(absent.length ? "needed_title" : "needed_ready");
+  $("needed-help").textContent = !pending ? t("needed_help") : t(!absent.length ? "pending_ready" : pending.go ? "pending_go" : "pending", {name: pending.name});
+  putRows($("needed-models"), models.map((m) => modelRow(m, used.filter(([, x]) => same(x, m)).map(([id]) => t(id === "model" ? "ocr_model" : id)).join(", "))));
+  $("needed-go").hidden = !idle.length && !!absent.length;
+  $("needed-go").textContent = !absent.length ? t("go_on") : t(pending ? "download_go" : "download_all") + (sizes.every(Boolean) ? ` (${gigabytes(sizes.reduce((a, b) => a + b, 0))})` : "");
+  return models;
 }
-/** Goes on only with the chosen model: if it is missing its download starts, or the panel tells what to do. */
-async function needModel() {
-  if (modelReady()) return;
-  await loadConf(); // it may have arrived since the last look
-  if (modelReady()) return;
-  if (!currentModel().pulls) missing(t("model_not_ready"));
-  await fetchModels([currentModel()]);
-  if (!modelReady()) wait(currentModel());
+let pending = null; // {name, action, own, go}: what the user asked for, waiting for its models. own: about the document on screen. go: its download was confirmed, then it goes on by itself
+const resume = () => { const {action} = pending; pending = null; return action(); };
+/** Goes on only with all the models in use. Without them it waits in the first step, which tells what is missing. */
+async function whenReady(name, action, own = false) {
+  pending = null;
+  if (lacking("document").length) await loadConf(); // they may have arrived, or their server was too busy to answer
+  if (!lacking("document").length) return action();
+  pending = {name, action, own, go: lacking("document").every(loading)};
+  if (S.step === "document") settings(); else go("document");
 }
 const sheetName = (sheet = "") => sheet in S.conf.sheets ? t(`sheets.${sheet}`) : t("sheet_mm", {width: sheet.split("x")[0], height: sheet.split("x")[1]});
 const sheetValue = () => $("sheet").value === "custom" ? `${$("sheet-width").value}x${$("sheet-height").value}` : $("sheet").value;
@@ -173,11 +223,6 @@ const besideResult = () => S.step !== "document" && S.step !== "boxes" && !!S.ru
 /** The settings of the pages can be changed in the first step, the model until the boxes are confirmed, the descriptions always. Then they tell how the result was made. */
 function settings() {
   const beside = besideResult(), describe = $("descriptions").checked, first = S.step === "document" && !S.uploading, second = first || S.step === "boxes" && !S.uploading, whole = contentOnly();
-  const needed = second || beside ? [["descriptor", describe || beside], ["decider", describe && !whole], ["similarity", !whole]].filter(([, used]) => used).map(([id]) => [id, helper(id)]) : [];
-  if (beside && toDownload) needed.unshift([toDownload.id, helpers(toDownload.id).find((m) => m.value === toDownload.value)]);
-  const absent = needed.filter(([, m], i) => !m.ready && needed.findIndex(([, x]) => x.ref === m.ref && x.server === m.server) === i); // once for a model with two jobs
-  $("model-status").replaceChildren(...second ? pullRow(currentModel()) : [],
-    ...absent.flatMap(([id, m]) => [` ${t(`need_${id}`)}`, ...pullRow(m)]));
   for (const id of LAYOUT_SETTINGS) { $(id).disabled = !first; $(id).closest("label").title = first ? "" : t("settings_layout_locked"); }
   for (const id of READING_SETTINGS) { $(id).disabled = !second; $(id).closest("label").title = second ? "" : t(whole ? "settings_content_locked" : "settings_model_locked"); }
   if (beside) for (const id of DESCRIPTION_SETTINGS) { $(id).disabled = false; $(id).closest("label").title = t(`${id}_help`); }
@@ -191,13 +236,13 @@ function settings() {
   $("model-kind").textContent = t(`model_${currentModel().kind}`);
   for (const [id, wanted] of [["model", true], ["formula", !whole && currentModel().engine === "structure"], ["layout", !whole], ["descriptor", describe || beside], ["decider", describe && !whole], ["similarity", !whole]]) $(id).closest("label").hidden = !wanted || $(id).options.length < 2;
   $("custom-sheet").hidden = whole || $("sheet").value !== "custom";
-  drawStart(); drawEditBar();
+  drawStart(); drawDownloads(); drawEditBar();
 }
 function drawStart() {
   $("file").disabled = !!S.uploading;
   $("drop-area").classList.toggle("disabled", !!S.uploading);
-  $("drop-title").textContent = t(S.doc ? "drop_other" : "drop_title");
-  $("drop-help").textContent = S.uploading ? t("uploading", {name: S.uploading}) : t(contentOnly() ? "drop_help_content" : "drop_help");
+  $("drop-title").textContent = t(S.doc || pending ? "drop_other" : "drop_title");
+  $("drop-help").textContent = S.uploading ? t("uploading", {name: S.uploading}) : t(lacking("document").length ? "drop_help_missing" : contentOnly() ? "drop_help_content" : "drop_help");
   $("again").hidden = !S.doc || !!S.uploading;
   $("detect").disabled = active(S.layout);
   $("detect").textContent = t(contentOnly() ? "read_again" : "detect");
@@ -248,7 +293,7 @@ function mainRun(doc, mode = S.mode) {
 async function openDoc(doc) {
   editor.forget(); forgetComparison(); forgetPlace();
   Object.assign(S, {doc, layout: null, run: null, page: 1, selected: null, detail: false, markdown: [], step: "document", differences: null});
-  S.dismissed.clear(); S.picked.clear(); arrived.clear();
+  S.dismissed.clear(); S.picked.clear(); arrived.clear(); pending = null;
   dpiOptions();
   if (doc) {
     localStorage.setItem("document", doc.id);
@@ -276,7 +321,7 @@ function pollLayout() {
     if (active(layout)) pollLayout();
     if (!active(layout)) {
       draw();
-      if (!modelReady()) await loadConf(); // its server may have been too busy to answer
+      if (lackingHere().length) await loadConf(); // their server may have been too busy to answer
       return;
     }
     progress(); drawMinimap(); drawEditBar();
@@ -293,6 +338,9 @@ async function detect(doc) {
 const detectAgain = guard(async () => {
   if (contentOnly()) return readWhole();
   if (S.layout?.pages.some((p) => editor.isEdited(p.n)) && !confirm(t("confirm_detect"))) return;
+  await whenReady(S.doc.name, searchAgain, true);
+});
+async function searchAgain() {
   const chosen = reading();
   await detect(S.doc);
   const docs = await getJSON("/api/documents"), {id} = S.doc;
@@ -301,10 +349,9 @@ const detectAgain = guard(async () => {
   await openDoc(doc); // the results made before stay until the new boxes are confirmed
   setReading(chosen);
   go("boxes");
-});
+}
 /** Reads the whole pages. Those already read by the same model are not read again. */
-async function readWhole() {
-  await needModel();
+const readWhole = () => whenReady(S.doc.name, async () => {
   if (S.layout.status !== "done" && !active(S.layout)) { // stopped before its end
     Object.assign(S.layout, await detect(S.doc));
     pollLayout();
@@ -315,7 +362,7 @@ async function readWhole() {
   await openRun(run.id);
   if (!DOCKED.matches) showPanel(false);
   go("result");
-}
+}, true);
 /** Changes what is wanted from the document: its pages and boxes are the same, the results are not. What is running goes on, unless a new reading has to start. */
 const setMode = guard(async (mode) => {
   let main;
@@ -327,6 +374,7 @@ const setMode = guard(async (mode) => {
     if (mode === "content" && !main && S.doc.runs.some(active) && !confirm(t("confirm_new_scan"))) { settings(); return; }
   }
   S.mode = mode;
+  if (pending?.own) pending = null;
   localStorage.setItem("mode", mode);
   $("model").value = ""; // each mode starts from the first of its models
   modelOptions(); setReading(savedReading());
@@ -382,15 +430,8 @@ async function changeDescriptions(send) {
 function need(id) {
   const m = helper(id);
   if (m.ready) return;
-  toDownload = {id, value: m.value};
-  if (m.pulls) { guard(() => fetchModels([m]), true)(); wait(m); }
-  missing(t(`${id}_missing`, {model: m.name}));
-}
-/** Stops for a model that is not there, and opens the panel, which tells why. */
-function missing(why) {
-  setPanel(true);
-  setTimeout(() => $("model-status").scrollIntoView({block: "nearest"}));
-  throw new Error(why);
+  toDownload = {id, value: m.value, text: t(`${id}_missing`, {model: m.name})};
+  throw new Error(toDownload.text);
 }
 let changes = Promise.resolve(); // one after the other, in the order of the clicks
 /** The option and its models, as they are in the panel or as given, for the result on screen. */
@@ -443,7 +484,8 @@ const confirmBoxes = guard(async () => {
     S.layout.boxes = (await getJSON(layoutURL())).boxes;
     if (!S.layout.pages.some((p) => p.blocks.length)) throw new Error(t("no_boxes"));
     let run = upToDate();
-    if (!run) await needModel();
+    if (lackingHere().length) await loadConf(); // they may have just disappeared, or their server was too busy to answer
+    if (lackingHere().length) return;
     $("confirm").disabled = true;
     const {descriptions, descriptor, decider, similarity} = reading();
     const change = async (send) => { try { Object.assign(run, await send()); S.run = null; } catch (e) { fail(e); } };
@@ -462,22 +504,23 @@ const confirmBoxes = guard(async () => {
   if (!DOCKED.matches) showPanel(false);
   go("result"); watch();
 });
-/** The file is prepared at once, with the settings on screen. */
+/** The file is prepared as soon as the models are there, with the settings on screen. */
 const scan = guard(async (files) => {
   if (!files.length || S.uploading) return;
   if (files.length > 1) throw new Error(t("one_file"));
-  if (contentOnly()) await needModel();
+  await whenReady(files[0].name, () => upload(files[0]));
+});
+async function upload(file) {
   if (!contentOnly() && $("sheet").value === "custom" && !["sheet-width", "sheet-height"].every((id) => $(id).reportValidity())) return;
   const kept = Object.fromEntries(LAYOUT_SETTINGS.map((id) => [id, $(id).value])), {dpi} = S, chosen = reading();
   if (S.doc && !await newScan()) return;
   for (const [id, value] of Object.entries(kept)) $(id).value = value;
   setReading(chosen);
   let doc = null;
-  S.uploading = files[0].name; settings(); // from here on the settings cannot change
-  guard(() => fetchModels(inUse()), true)(); // they arrive while the boxes are searched
+  S.uploading = file.name; settings(); // from here on the settings cannot change
   try {
     const body = new FormData();
-    body.append("file", files[0]); body.append("sheet", sheetValue());
+    body.append("file", file); body.append("sheet", sheetValue());
     doc = await (await request("/api/documents", {method: "POST", body})).json();
     S.dpi = dpi;
     dpiOptions(doc);
@@ -491,7 +534,7 @@ const scan = guard(async (files) => {
   if (!DOCKED.matches) showPanel(false);
   await openDoc(doc);
   S.dpi = dpi; // the file may allow less than what was chosen: the choice stays for the next one
-});
+}
 /** Back to the start screen. False if the user prefers to let the current work finish. */
 async function newScan() {
   const running = new Set([S.run, ...comparing()].filter(active).map((r) => r.id));
@@ -594,11 +637,11 @@ function drawEditBar() {
   $("whole").hidden = !p || !p.cut && !p.whole;
   $("whole").lastElementChild.textContent = t(p?.whole ? "cut_page" : "whole_page");
   $("whole").title = t(p?.whole ? "cut_page_help" : "whole_page_help", {page: S.page});
-  const valid = ready && upToDate(), model = currentModel(), coming = !valid && loading(model);
-  $("edit-hint").textContent = S.drawing ? t("hint_draw") : coming && !busy ? t("hint_download", {model: model.name}) : t(busy ? "hint_wait" : "hint_edit");
+  const valid = ready && upToDate(), absent = lackingHere();
+  $("edit-hint").textContent = t(S.drawing ? "hint_draw" : busy ? "hint_wait" : absent.length ? "hint_download" : "hint_edit");
   $("confirm").textContent = t(valid ? "go_result" : "confirm");
-  $("confirm").disabled = !ready || coming; // without its model a click downloads it, or tells what to do
-  $("confirm").title = !ready ? t("confirm_wait") : valid ? "" : t(coming ? "confirm_download" : model.ready ? "confirm_help" : "model_not_ready", {model: model.name});
+  $("confirm").disabled = !ready || !!absent.length;
+  $("confirm").title = !ready ? t("confirm_wait") : absent.length ? t("confirm_download", {models: absent.map((m) => m.name).join(", ")}) : valid ? "" : t("confirm_help", {model: currentModel().name});
 }
 function draw() {
   const {step} = S, inResult = step === "result", total = S.doc?.pages || 1;
@@ -946,17 +989,17 @@ $("panes").addEventListener("wheel", (e) => {
 $("file").addEventListener("change", (e) => { scan([...e.target.files]).then(() => { e.target.value = ""; }); });
 $("detect").addEventListener("click", detectAgain);
 $("new-scan").addEventListener("click", guard(newScan));
-$("sheet").addEventListener("change", settings);
-const changed = new Set(); // settings whose model is about to be downloaded
-let pause = 0; // a moment to change one's mind: going through a list with the keys chooses every entry
+$("needed-go").addEventListener("click", guard(async () => {
+  if (pending && !lacking().length) return resume();
+  if (pending) pending.go = true;
+  await fetchModels(lacking());
+}));
+for (const id of ["sheet", "layout"]) $(id).addEventListener("change", settings);
 for (const id of READING_SETTINGS) $(id).addEventListener("change", () => {
   toDownload = null;
   settings();
   if (besideResult()) { id === "similarity" ? checkWords() : describeAll(); return; }
   localStorage.setItem(readingKey(), JSON.stringify(reading()));
-  changed.add(id);
-  clearTimeout(pause);
-  pause = setTimeout(guard(async () => { const models = [...changed].flatMap((x) => inUse(x)); changed.clear(); await fetchModels(models); }, true), 1000);
 });
 $("mode").addEventListener("change", (e) => setMode(e.target.value));
 $("to-faithful").addEventListener("click", () => setMode("faithful"));
@@ -1002,7 +1045,8 @@ function corrected(n) {
 }
 const show = (n) => { if (!visiblePart(mainPane(), n)) toPage(n); else usePage(n); };
 editor.setupEditor({changed: corrected, reshaped: drawThumb, show, select, failed: fail});
-setupComparison({guard, pullRow, use: useResult, watch, progress, differences: (map) => { S.differences = map; drawMinimap(); }});
+setupComparison({guard, pullRow, lacking: (m) => parts(m, S.run?.options.formula).filter((x, i) => !x.ready && (!i || x.up)), // its silent server is named once
+  use: useResult, watch, progress, differences: (map) => { S.differences = map; drawMinimap(); }});
 S.mode = localStorage.getItem("mode") === "content" ? "content" : "faithful";
 placePanel();
 guard(async () => { await loadConf(); await restore(); })();

@@ -25,6 +25,7 @@ button svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke
 .progress{display:flex;align-items:center;gap:10px;padding:0 var(--pad);background:var(--surface);border-bottom:1px solid var(--line);min-height:var(--control)}
 .progress progress{flex:1;min-width:60px;accent-color:var(--accent)}.progress b{min-width:3.2em;text-align:right;font-variant-numeric:tabular-nums}.progress span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
 #downloads .progress span{flex:0 0 min(45%,22em)}
+.progress em{flex:1;min-width:0;font-style:normal;color:var(--muted);overflow-wrap:anywhere}.progress .bad{color:var(--error)}.progress .ok{color:var(--text)}
 #notices{max-height:28vh;overflow:auto;flex:none}
 .notice{display:flex;align-items:flex-start;gap:8px;padding:5px var(--pad);background:var(--surface);border-bottom:1px solid var(--line);border-left:4px solid var(--warning);overflow-wrap:anywhere}
 .notice.error{border-left-color:var(--error);color:var(--error)}.notice span{flex:1;min-width:0}.notice .act{height:24px;flex:none}.notice button:not(.act){height:22px;width:22px;padding:0;border:0;background:none}
@@ -108,7 +109,12 @@ button svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke
 #pane-original rect:focus{outline:0}#pane-original rect:focus-visible{stroke-width:4}
 #pane-original .handle,#pane-original .handle:hover{fill:#fff;fill-opacity:1;stroke-width:2;touch-action:none}
 .box-tools{position:absolute;z-index:3;display:flex;gap:4px;padding:3px;background:var(--surface);color:var(--text);border:1px solid var(--color);border-radius:8px;box-shadow:0 3px 12px #0003;white-space:nowrap}.box-tools select{border-color:transparent;background:color-mix(in srgb,var(--color) 16%,var(--surface));max-width:200px}.box-tools .icon{border-color:transparent;color:var(--error)}
-.start{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}.again{display:flex;align-items:center;gap:8px 16px;width:min(640px,100%);flex-wrap:wrap}.again p{flex:1 1 260px;margin:0;color:var(--muted)}.start label{position:relative;display:grid;gap:4px;place-content:center;text-align:center;width:min(640px,100%);height:min(320px,100%);border:2px dashed var(--line);border-radius:10px;cursor:pointer;padding:16px}
+.start{display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:16px}
+/* The models that the first step waits for. */
+.needed{display:grid;gap:10px;width:min(640px,100%);flex:none;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}.needed h2,.needed p{margin:0}.needed p{color:var(--muted);overflow-wrap:anywhere}.needed>button{justify-self:start}
+.needed .progress{padding:6px 0;border-bottom:0;border-top:1px solid var(--line);background:none}.needed .progress span{flex:0 1 50%;color:var(--text);white-space:normal}.needed .progress small{display:block;color:var(--muted)}.needed .progress em{text-align:right}.needed .progress b{font-size:1em}
+.needed:not([hidden])~label{height:auto;min-height:110px}
+.again{display:flex;align-items:center;gap:8px 16px;width:min(640px,100%);flex-wrap:wrap}.again p{flex:1 1 260px;margin:0;color:var(--muted)}.start label{position:relative;display:grid;gap:4px;place-content:center;text-align:center;width:min(640px,100%);height:min(320px,100%);border:2px dashed var(--line);border-radius:10px;cursor:pointer;padding:16px}
 .start label:hover,.start label:focus-within{border-color:var(--accent)}.start b{font-size:1.3em}.start span{color:var(--muted);overflow-wrap:anywhere}.start input{position:absolute;opacity:0;width:1px;height:1px}
 .start .disabled{cursor:default;border-color:var(--line)}.start .disabled b{opacity:.45}
 .drop{position:fixed;inset:8px;z-index:60;display:grid;place-items:center;border:3px dashed var(--accent);border-radius:12px;background:color-mix(in srgb,var(--surface) 88%,transparent);font-size:1.5em;font-weight:600;pointer-events:none}

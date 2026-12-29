@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import boxes, config, content, engine, export, imaging, pages, render, servers, verify
+from . import boxes, config, content, engine, export, imaging, layout, pages, render, servers, verify
 from .messages import msg
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -118,34 +118,40 @@ def conf():
     seen = servers.look_at([m for group in config.lists().values() for m in group.values()])
 
     def model(group, m):
-        """up: its server answers. ready: the model can be used. pulls: its server can download it."""
-        server = seen.get(m.get("url")) if m.get("model") else None  # what runs without one is always there
-        return {"id": m["id"], "list": group, "name": m.get("name"), "kind": m.get("kind"), "engine": m["engine"], "page": bool(m.get("page")), "size_gb": m.get("size_gb"),
-                "ref": m.get("ref"), "server": m.get("url") and config.shown(m["url"]), "up": not m.get("model") or server is not None,
-                "ready": not m.get("model") or server is not None and servers.find(m, server) is not None,
-                "pulls": server is not None and server.pulls, "pull": servers.pulls.get((m.get("url"), m.get("model")))}
+        """up: its server answers. ready: the model can be used. pulls: it can be downloaded from here."""
+        url, name = (m["url"], m["model"]) if m.get("model") else (None, m.get("name"))
+        if url:
+            server = seen.get(url)
+            up, there, pulls = server is not None, server is not None and servers.find(m, server) is not None, server is not None and server.pulls
+        else:  # what runs without a server is always there, but the layout models have to arrive
+            up, there, pulls = True, group != "layouts" or layout.path_of(m).exists(), group == "layouts"
+        return {"id": m["id"], "list": group, "name": m.get("name"), "kind": m.get("kind"), "engine": m.get("engine"), "page": bool(m.get("page")),
+                "size_gb": m["size_mb"] / 1000 if "size_mb" in m else m.get("size_gb"), "ref": m.get("ref") or name, "server": url and config.shown(url),
+                "up": up, "ready": there, "pulls": pulls, "pull": servers.pulls.get((url, name))}
 
     return {"dmr": seen.get(config.DMR_URL, True) is not None, "dmr_url": config.DMR_URL, "problems": config.PROBLEMS, "locale": config.LOCALE,
-            **{name: [model(name, m) for m in group.values()] for name, group in config.lists().items()},
+            **{name: [model(name, m) for m in group.values()] for name, group in _groups().items()},
             "groups": [{"id": k, "color": c, "types": types} for k, (c, types) in config.GROUPS.items()],
-            "layouts": [{"id": k, "name": m["name"]} for k, m in config.LAYOUTS.items()],
-            "formulas": [{"id": k, "name": m["name"]} for k, m in config.FORMULAS.items()],
             "languages": list(config.LANGUAGES), "default_dpi": config.DPI, "sheets": config.SHEETS}
 
 
-Group = Literal["models", "descriptors", "deciders", "similarities"]
+Group = Literal["layouts", "models", "formulas", "descriptors", "deciders", "similarities"]
+
+
+def _groups():
+    return {"layouts": config.LAYOUTS, **config.lists()}
 
 
 def _listed(group, mid):
     """A model of one of the lists of /api/config: the same one may be on different servers in two of them."""
-    return next((m for m in config.lists()[group].values() if m["id"] == mid and m.get("model")), None) or fail(404, "model_not_found")
+    return next((m for m in _groups()[group].values() if m["id"] == mid and (m.get("model") or group == "layouts")), None) or fail(404, "model_not_found")
 
 
 @app.post("/api/{group}/{mid}/pull")
 def pull(group: Group, mid: str):
     spec = _listed(group, mid)
     with usable():
-        return servers.pull(spec)
+        return layout.pull(spec) if group == "layouts" else servers.pull(spec)
 
 
 @app.delete("/api/{group}/{mid}/pull")
@@ -335,11 +341,12 @@ def process(i: str, o: Options):
     spec = config.MODELS.get(o.model) or fail(404, "model_not_found")
     if whole and not spec.get("page"):
         fail(422, "model_needs_boxes", model=spec["name"])
-    if spec.get("model"):
-        with usable():
-            servers.require(spec)
     if o.formula not in config.FORMULAS:
         o.formula = next(iter(config.FORMULAS))
+    with usable():
+        servers.require(spec)
+        if spec["engine"] == "structure":
+            servers.require(config.formula(o.formula, spec))
     return _summary(engine.start(i, o.model, o.model_dump(exclude={"model"})))
 
 

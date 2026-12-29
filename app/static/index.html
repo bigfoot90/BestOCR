@@ -68,7 +68,6 @@
         <label><span data-i18n="language"></span><select id="language"></select></label>
         <label><span data-i18n="dpi"></span><select id="dpi"></select></label>
       </div>
-      <p id="model-status" class="muted"></p>
     </section>
     <section id="metrics-box" hidden>
       <h2 data-i18n="metrics"></h2>
@@ -113,6 +112,7 @@
     <div class="body">
       <div class="panes" id="panes">
         <div id="pane-start" class="pane start" hidden>
+          <section id="needed" class="needed" hidden><h2 id="needed-title"></h2><p id="needed-help"></p><div id="needed-models"></div><button id="needed-go" class="primary"></button></section>
           <div id="again" class="again" hidden><p id="detect-help"></p><button id="detect" class="primary" data-i18n="detect"></button></div>
           <label id="drop-area"><input type="file" id="file" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf"><b id="drop-title"></b><span id="drop-help"></span></label>
         </div>

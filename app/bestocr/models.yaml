@@ -31,6 +31,8 @@ models:
     name: PP-StructureV3
     kind: pipeline
     engine: structure
+    ref: PP-StructureV3
+    size_gb: 0.9
     url: http://structure:8001
   - id: xiaomi-ocr-0
     name: Xiaomi-OCR-0
@@ -202,12 +204,12 @@ layouts:
 # Models for the formulas, inside PP-StructureV3: the vision models read them by themselves. The names are those of PaddleOCR, and the
 # service "structure" downloads them. FORMULA_MODELS replaces the list with some of these names.
 formulas:
-  - {id: pp-formulanet-s, name: PP-FormulaNet-S}
-  - {id: pp-formulanet-plus-s, name: PP-FormulaNet_plus-S}
-  - {id: pp-formulanet-plus-m, name: PP-FormulaNet_plus-M}
-  - {id: pp-formulanet-plus-l, name: PP-FormulaNet_plus-L}
-  - {id: pp-formulanet-l, name: PP-FormulaNet-L}
-  - {id: unimernet, name: UniMERNet}
+  - {id: pp-formulanet-s, name: PP-FormulaNet-S, size_gb: 0.24}
+  - {id: pp-formulanet-plus-s, name: PP-FormulaNet_plus-S, size_gb: 0.26}
+  - {id: pp-formulanet-plus-m, name: PP-FormulaNet_plus-M, size_gb: 0.62}
+  - {id: pp-formulanet-plus-l, name: PP-FormulaNet_plus-L, size_gb: 0.74}
+  - {id: pp-formulanet-l, name: PP-FormulaNet-L, size_gb: 0.73}
+  - {id: unimernet, name: UniMERNet, size_gb: 1.64}
 
 # Models that describe the pictures, whatever model reads the text. The first one is chosen at start.
 # DESCRIPTION_MODELS replaces the list. The values under descriptor hold for every one of them.
