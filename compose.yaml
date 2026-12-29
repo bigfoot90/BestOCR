@@ -49,26 +49,7 @@ services:
     volumes:
       - jev:/cache
 
-  # A llama.cpp server for the models written as http://llama-cpu:8003@model, such as Qwen3-VL, with the image of "jev". It works on the
-  # processor only: that image can use a graphics card through Vulkan, and "--device none" forbids it. So Docker Model Runner can use a card
-  # that cannot run them all. As "jev" it starts empty: a model is downloaded when you ask for it, loaded by the first question, one at a
-  # time, and leaves the memory when it is not used.
-  llama-cpu:
-    image: docker/model-runner:v1.2.11
-    restart: unless-stopped
-    user: root
-    entrypoint: ["/app/llama-server"]
-    command: ["--device", "none", "--models-max", "1", "--sleep-idle-seconds", "60", "--cache-ram", "0", "--ctx-size", "8192", "--parallel", "1", "--threads", "${THREADS:-4}", "--host", "0.0.0.0", "--port", "8003"]
-    healthcheck:
-      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8003/health"]
-    environment:
-      LLAMA_CACHE: /cache
-      HF_HOME: /cache
-    volumes:
-      - llama-cpu:/cache
-
 volumes:
   data:
   paddlex:
-  llama-cpu:
   jev:

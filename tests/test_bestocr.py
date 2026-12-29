@@ -618,19 +618,10 @@ def test_pictures_have_the_same_descriptions_whatever_model_reads_the_text(scann
     assert pictures(_read(client, doc, model="minicpm-ocr", descriptions=False)) == ["", ""]
 
 
-@pytest.fixture
-def two_writers(monkeypatch):
-    """Two models for the descriptions, both in Docker Model Runner. Gives their references."""
-    models = config.descriptors(f"{config.DMR_URL}@ai/qwen3-vl:2B-UD-Q4_K_XL,{config.DMR_URL}@ai/qwen3-vl:4B-UD-Q4_K_XL")
-    monkeypatch.setattr(config, "DESCRIPTORS", models)
-    monkeypatch.setattr(config, "DESCRIPTOR", next(iter(models.values())))
-    return list(models)
-
-
-def test_the_model_that_describes_is_chosen(two_writers, scanned):
+def test_the_model_that_describes_is_chosen(scanned):
     client, doc, _, asked = scanned
     pictures = lambda r: [b["description"] for b in r["pages"][0]["blocks"][:2]]
-    small, large = two_writers
+    small, large = config.DESCRIPTORS
     assert [pictures(_read(client, doc, descriptor=ref)) for ref in (small, large, small)] == [["Una sede."] * 2, ["Una sede grande."] * 2, ["Una sede."] * 2]
     assert len(asked) == 1 + 2 + 2  # the text once, then the pictures once for each model
     assert pictures(_read(client, doc, descriptor="no longer listed")) == ["Una sede."] * 2
@@ -658,11 +649,11 @@ def test_failed_descriptions_are_asked_for_again(monkeypatch, scanned):
     assert read(descriptions=False)["undescribed"] == 0
 
 
-def test_unused_models_leave_the_memory(monkeypatch, two_writers, scanned):
+def test_unused_models_leave_the_memory(monkeypatch, scanned):
     client, doc, _, _ = scanned
     freed, c = [], engine.config
     monkeypatch.setattr(servers, "_unload", lambda url, specs: url == c.DMR_URL and freed.append([s["model"] for s in specs]))
-    small, large = two_writers
+    small, large = config.DESCRIPTORS
     _read(client, doc, model="glm-ocr", descriptor=large)
     ref = lambda name: c.MODELS[name]["ref"]
     assert len(freed) == 2 and freed[0] == freed[1]  # before reading and before describing
@@ -670,8 +661,8 @@ def test_unused_models_leave_the_memory(monkeypatch, two_writers, scanned):
 
 
 def test_models_that_describe():
-    refs = engine.config.descriptors(" ai/qwen3-vl:2B-UD-Q4_K_XL, hf.co/someone/New-Model:Q4 ,,ai/qwen3-vl:2B-UD-Q4_K_XL")
-    assert [(d["name"], d["size_gb"], d["id"]) for d in refs.values()] == [("Qwen3-VL 2B", 1.95, "qwen3-vl-2b"), ("someone/New-Model:Q4", None, "hf-co-someone-new-model-q4")]
+    refs = engine.config.descriptors(" ai/qwen3-vl:4B-UD-Q4_K_XL, hf.co/someone/New-Model:Q4 ,,ai/qwen3-vl:4B-UD-Q4_K_XL")
+    assert [(d["name"], d["size_gb"], d["id"]) for d in refs.values()] == [("Qwen3-VL 4B", 3.38, "qwen3-vl-4b"), ("someone/New-Model:Q4", None, "hf-co-someone-new-model-q4")]
     assert all(d["context"] and d["pixels"] for d in refs.values())
     assert list(engine.config.descriptors("")) == [d["ref"] for d in engine.config._REGISTRY["descriptors"]]
 
@@ -1113,8 +1104,8 @@ def test_every_version_of_the_document_follows(result):
 
 
 @MODES
-def test_another_model_writes_the_descriptions_again(two_writers, result, mode, model):
-    small, large = two_writers
+def test_another_model_writes_the_descriptions_again(result, mode, model):
+    small, large = config.DESCRIPTORS
     r = result.read(mode=mode, model=model)
     assert _texts(r.option(True, descriptor=large)) == ["Una sede grande."] * 2 and len(result.asked) == 2
     assert _texts(r.option(True, descriptor=small)) == ["Una sede."] * 2 and len(result.asked) == 2  # the first ones were kept
@@ -1754,9 +1745,8 @@ def test_the_server_of_each_model(monkeypatch):
     assert config.similarities()["minicpm-ocr-jev"]["url"] == "http://jev:8002" and "url" not in config.similarities()["image"]
     assert config.ocr_models("gpu:8001/@pp-structurev3")["pp-structurev3"]["url"] == "http://gpu:8001"
     # The same model on two servers can be told apart, also in the results.
-    assert {m["url"] for m in (config.DESCRIPTOR, config.deciders()[qwen])} == {"http://llama-cpu:8003"}
     two = config.descriptors(f"qwen3-vl-2b,http://gpu.lan:8000/v1/@{qwen},http://gpu.lan:8000@{qwen}")
-    assert where(two) == [("qwen3-vl-2b", "http://llama-cpu:8003", qwen, "Qwen3-VL 2B"), ("qwen3-vl-2b-gpu-lan-8000", "http://gpu.lan:8000", qwen, "Qwen3-VL 2B (gpu.lan:8000)")]
+    assert where(two) == [("qwen3-vl-2b", dmr, qwen, "Qwen3-VL 2B"), ("qwen3-vl-2b-gpu-lan-8000", "http://gpu.lan:8000", qwen, "Qwen3-VL 2B (gpu.lan:8000)")]
     assert list(two) == [qwen, qwen + "@gpu.lan:8000"]
     # A version of a known model is asked in the same way wherever it is, a digest is not a server, a password is not shown.
     other = config.ocr_models("https://me:secret@gpu.lan@PaddlePaddle/PaddleOCR-VL-1.8,http://gpu.lan@ai/some@sha256:ab12,ai/some@sha256:ab12").values()
@@ -1768,11 +1758,10 @@ def test_the_server_of_each_model(monkeypatch):
 
 
 def test_one_server_for_several_models(server):
-    """The container "llama-cpu" has the models under the names of Hugging Face, and loads the one that each request asks for."""
+    """A llama.cpp server without a model, such as the container "jev", has the models under the names of Hugging Face, and loads the one that each request asks for."""
     server.models = {"unsloth/Qwen3-VL-2B-Instruct-GGUF:UD-Q4_K_XL": "unloaded", "unsloth/Qwen3-VL-4B-Instruct-GGUF:UD-Q4_K_XL": "unloaded"}
     small, large = config.DESCRIPTORS.values()
     for spec in (small, large, config.deciders()[small["ref"]]):
-        assert spec["url"] == "http://llama-cpu:8003"
         spec = {**spec, "url": server.url}
         assert servers.ready(spec) and servers.prepare(spec) is None  # context and threads are in the command of the container
         assert llm.chat(spec, np.zeros((300, 300, 3), np.uint8), "Describe it")["text"] == "testo"
@@ -2129,9 +2118,9 @@ def test_the_models_that_help_take_turns_in_the_memory(monkeypatch, captioned, j
     freed, first, second = [], *config.DECIDERS
     monkeypatch.setattr(servers, "_unload", lambda url, specs: url == config.DMR_URL and freed.append([s["model"] for s in specs]))
     r, reader = captioned.read(decider=first, similarity="pp-ocrv6"), config.MODELS["glm-ocr"]["ref"]
-    all_ = {m["ref"] for group in (config.MODELS, config.DESCRIPTORS, config.DECIDERS) for m in group.values() if m.get("url") == config.DMR_URL}
+    writer, all_ = config.DESCRIPTOR["ref"], {m["ref"] for group in (config.MODELS, config.DESCRIPTORS, config.DECIDERS) for m in group.values() if m.get("url") == config.DMR_URL}
     kept = lambda: [all_ - set(refs) for refs in freed]
-    assert kept() == [{reader}, {reader, first}, {reader}]  # to read, to look for the captions, to describe: who describes has its own container
+    assert kept() == [{reader, writer}, {reader, first}, {reader, writer}]  # to read, to look for the captions, to describe
     freed.clear()
     r.check("jev-vision"); r.check("minicpm-ocr-jev")
     assert kept() == [{reader, first}, {reader}]  # the last one is on another server
@@ -2201,9 +2190,10 @@ def test_documented_variables():
              "DECISION_MODELS": config.deciders, "SIMILARITY_MODELS": config.similarities}
     assert {k: v for k, v in active.items() if k not in lists} == {k: v for k, v in used.items() if k not in lists}  # copying it changes nothing
     for name, read in lists.items():
-        assert list(read(active[name]).items()) == list(read().items()) and not used[name]  # all the models, in the same order as the interface
+        models = read(active[name])
+        assert list(models.items()) == list(read(used[name]).items()) and [m["id"] for m in models.values()] == [m["id"] for m in read().values()]  # all of them
         # Those that have their own container show how a server is written.
-        assert set(re.findall(r"http://[a-z-]+:\d+@[\w-]+", active[name])) == {f"{m['url']}@{m['id']}" for m in read().values() if "engine" in m and m.get("url", config.DMR_URL) != config.DMR_URL}
+        assert set(re.findall(r"http://[a-z-]+:\d+@[\w-]+", active[name])) == {f"{m['url']}@{m['id']}" for m in models.values() if "engine" in m and m.get("url", config.DMR_URL) != config.DMR_URL}
 
 
 def test_every_message_has_a_text():
