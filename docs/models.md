@@ -42,10 +42,31 @@ MiniCPM-OCR was the only one right on all three, but with the request in Italian
 
 **PP-OCRv6 (solo testo)** (text only) is the initial choice, because it needs no download and no server. It is also the fastest. It finds and reads lines, and its reading is the one the app already makes to find the boxes, so after **Conferma e avvia OCR** there is nothing to wait for. In exchange:
 
-- tables and formulas stay pictures;
-- the check of the [added words](verification.md#words-added-by-a-model) and the similarity by PP-OCRv6 use its own reading, so they find nothing. The comparison of the images and the JEV models still hold.
+- tables and formulas stay pictures, unless [another model reads them](#tables-and-formulas-by-another-model);
+- the check of the [added words](verification.md#words-added-by-a-model) and the similarity by PP-OCRv6 use its own reading, so they find nothing in the texts. The comparison of the images and the JEV models still hold.
 
 It never takes the place of another model: see [Troubleshooting](troubleshooting.md#troubleshooting).
+
+### Tables and formulas by another model
+
+With PP-OCRv6 the setting **Tabelle e formule** (tables and formulas) is shown. It starts from **Restano immagini**: they stay pictures. Any other model of `OCR_MODELS` can be chosen to read them, and only them: the texts keep coming from PP-OCRv6. The result carries both names, such as "PP-OCRv6 + PaddleOCR-VL 1.8".
+
+It is made for computers without a graphics card, where a vision model takes several seconds for each box. These are the times of a page with 9 texts, a stamp, a table and a formula (`tests/samples/report.pdf`), on 4 cores with only the instructions of an old processor (Intel Haswell). PaddleOCR-VL had 8-bit weights:
+
+| | Time to read | Table and formula |
+|---|---|---|
+| PP-OCRv6 | 1.5 s | pictures |
+| PP-OCRv6, tables and formulas by PP-StructureV3 | 10 s | right |
+| PP-OCRv6, tables and formulas by PaddleOCR-VL | 13 s | right |
+| PP-StructureV3 | 9 s | right |
+| PaddleOCR-VL | 44 s | right |
+
+The models were already in memory. PP-StructureV3 takes about 17 s more the first time, to load.
+
+- A page without tables and formulas takes the time of PP-OCRv6.
+- Changing the choice and confirming again reads only tables and formulas.
+- With PP-StructureV3 the [formula model](#formula-models) can be chosen too. It reads the texts almost for free, so beside PP-OCRv6 it saves time only in the pages that have no table and no formula.
+- In **Altri modelli** PP-OCRv6 uses the choice of the document on screen.
 
 ### Why one box at a time
 
@@ -81,7 +102,7 @@ Formulas are located by all of them, and the chosen OCR model transcribes them t
 
 ## Formula models
 
-PP-StructureV3 is a chain of small models, and the one for the formulas can be chosen, in **Modello delle formule**. It is shown when PP-StructureV3 is the model that reads. The vision models read the formulas by themselves.
+PP-StructureV3 is a chain of small models, and the one for the formulas can be chosen, in **Modello delle formule**. It is shown when PP-StructureV3 is the model that reads, or the one that reads tables and formulas beside PP-OCRv6. The vision models read the formulas by themselves.
 
 | Name for `FORMULA_MODELS` | Model | Formulas right | Time for each formula | Download |
 |---|---|---|---|---|

@@ -33,6 +33,8 @@ It is a small and fast reader. It gives what the vision models do not: the exact
 
 Its text used to replace that of a model that did not answer. A model that could not even start then gave a complete document in a few seconds, and looked fast. Now PP-OCRv6 is [a model to choose](models.md#the-classic-ocr) like the others, and what a model does not read stays a picture.
 
+It does not know tables and formulas. They can be left to [another model](models.md#tables-and-formulas-by-another-model), chosen by the user, because without a graphics card a vision model takes seconds for each box and most boxes are plain text. There is no variable for this choice: the models are those of `OCR_MODELS`, already written there with their server.
+
 ## Two modes
 
 A contract and a text for a language model need different things. The faithful mode keeps the form: stamps, signatures and columns are part of a legal document. The content mode keeps the words and their order, and lets the model divide the page by itself, in one request.

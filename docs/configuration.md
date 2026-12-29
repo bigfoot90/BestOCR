@@ -29,7 +29,7 @@ There are six choices for each document, each with its own variable:
 | Variable | Job of the models | Entries |
 |---|---|---|
 | `LAYOUT_MODELS` | find the boxes | short names of the [layout models](models.md#layout-models) |
-| `OCR_MODELS` | read them | short names or references |
+| `OCR_MODELS` | read them. With PP-OCRv6, the others can read only [tables and formulas](models.md#tables-and-formulas-by-another-model) | short names or references |
 | `FORMULA_MODELS` | read the formulas, when PP-StructureV3 reads the rest | names of the [formula models](models.md#formula-models) |
 | `DESCRIPTION_MODELS` | describe pictures, stamps and signatures | short names, `qwen3-vl-2b` and `qwen3-vl-4b`, or references |
 | `DECISION_MODELS` | look for the [caption](descriptions.md#captions) of each picture | `position`, which needs no model, short names, `jev-vision` and `qwen3-vl-2b`, or references |
@@ -39,7 +39,7 @@ They follow the same rules:
 
 - The entries are separated by commas, in the order in which the interface shows them. **The first one is selected at start.**
 - Without a value all the models of `.env.example` are there. Where a job can be done without downloading anything, that comes first: PP-OCRv6 to read, `position` for the captions, `image` to check. Then come those tested the most. The lists of the layout, of the formulas and of the descriptions have only models to download.
-- **With a single entry the choice disappears from the interface**, which has one line less. If the only entry is in `OCR_MODELS`, the last step disappears too, because there is nothing to compare with. The model of the captions is shown only with the descriptions on, and the one of the formulas only with PP-StructureV3, because they have no other use.
+- **With a single entry the choice disappears from the interface**, which has one line less. If the only entry is in `OCR_MODELS`, the last step disappears too, because there is nothing to compare with. The model of the captions is shown only with the descriptions on, the one of the formulas only with PP-StructureV3 and the one of tables and formulas only with PP-OCRv6, because they have no other use.
 - A reference is the name of a model in Docker Hub (`ai/...`) or Hugging Face (`hf.co/...`). All of them but the layout and formula models, and PP-OCRv6, can have the [server that runs them](#where-the-models-run) in front.
 - An entry that cannot be used is left out, and the interface says why.
 - Nothing has to be rebuilt: `docker compose up -d` is enough.

@@ -31,7 +31,7 @@ These words are reported and stay in the document, because the quick reading can
 - the added part is shorter than three letters or digits;
 - the box has ink that the quick reading skipped, so the words may really be there;
 - the quick reading of the box is not confident, as with handwriting;
-- PP-OCRv6 has read the document: it would be compared with itself;
+- PP-OCRv6 has read the text: it would be compared with itself. The tables that another model reads beside it are compared;
 - the box is a formula, a stamp or a picture. Formulas read differently by two models still stand out in the last step.
 
 Measured on 402 texts and 16 tables read by the five models, all synthetic pages: single words, short phrases, rows and cells added on purpose were always found, a whole sentence in 401 cases out of 402. The 801 boxes as the models had read them gave no false alarm.
