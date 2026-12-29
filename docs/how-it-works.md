@@ -55,7 +55,7 @@ The page is prepared once, and every following step uses the same image.
 
 The words come from the chosen model; how they look is measured on the page, so it does not change with the model.
 
-- **Bold and italic**: each word is compared with the same word set in type, for its slant and for the ink it has. Worn or blurred scans make every stroke thicker, and a page can be mostly in bold, so the regular and the bold weight are looked for together, among all the words of the page. A short word differs from its neighbours only if the measure is clear.
+- **Bold and italic**: each word is compared with the same word set in type, for its slant and for the ink it has. Worn or blurred scans make every stroke thicker, and a page can be mostly in bold, so the regular and the bold weight are looked for together, among all the words of the page. A short word differs from its neighbours only if the measure is clear. A photocopy can be darker in some areas than in others: how much the ink varies is estimated too, and where it varies a lot the width of the words counts as well, because bold letters are wider and dark ones are not.
 - **Underlined words** are found from the line under them, which is taken out before measuring the weight. The edge of a frame, longer than the text, is not an underline.
 - **Size** comes from the width of the words, row by row: a title and its subtitle can be in the same box. All this is measured at 200 DPI at most, whatever the DPI chosen for the reading.
 - **Paragraphs**: a line ends a paragraph if the first word of the next one would have fitted on it. Alignment (left, centred, right, justified) and indents come from the position of the lines.

@@ -63,9 +63,11 @@ What is in no box does not reach the result: that is how to leave something out,
 
 ### 3. Risultato
 
-The rebuilt document, next to the original. Pages appear as they are read. When the last one is ready the document can be downloaded, without waiting for the descriptions: those arrive later, one by one, and can be [asked for or taken off](descriptions.md#descriptions-when-you-want-them) at any time.
+The rebuilt document, next to the original. Pages appear as they are read, box by box: the text of a box is shown while the model writes it, and a grey area stands for what is still to be read. When a page is complete its [formatting](how-it-works.md#formatting) is measured, so a bold word or a size can change at that moment. In **Contenuto** a page grows paragraph by paragraph. PP-StructureV3 reads a page in one go, so its pages appear whole.
 
-![Pages appear as they are read. Two descriptions are on their way](images/reading.png)
+When the last page is ready the document can be downloaded, without waiting for the descriptions: those arrive later, one by one, and can be [asked for or taken off](descriptions.md#descriptions-when-you-want-them) at any time.
+
+![The first page while it is read: the title and a paragraph are done, the next one is being written](images/reading.png)
 
 ### 4. Verifica
 
