@@ -31,6 +31,7 @@ These words are reported and stay in the document, because the quick reading can
 - the added part is shorter than three letters or digits;
 - the box has ink that the quick reading skipped, so the words may really be there;
 - the quick reading of the box is not confident, as with handwriting;
+- PP-OCRv6 has read the document: it would be compared with itself;
 - the box is a formula, a stamp or a picture. Formulas read differently by two models still stand out in the last step.
 
 Measured on 402 texts and 16 tables read by the five models, all synthetic pages: single words, short phrases, rows and cells added on purpose were always found, a whole sentence in 401 cases out of 402. The 801 boxes as the models had read them gave no false alarm.
@@ -40,7 +41,7 @@ Measured on 402 texts and 16 tables read by the five models, all synthetic pages
 **Modello di similarità** (similarity model), in the settings, adds a second check to the comparison described above. It is chosen for each document. With a result on screen, another choice only does the check again, and the opinions already given by a model are kept:
 
 - **Solo immagini**, `image` (default): no other check.
-- **PP-OCRv6**, `pp-ocrv6`: it reads both images, and the two readings are compared character by character. It finds misread words. If the reader misreads the original it can report a difference that does not exist, and if the model and the reader make the same mistake the difference is not seen: this is more likely with PP-StructureV3, which belongs to the same family.
+- **PP-OCRv6**, `pp-ocrv6`: it reads both images, and the two readings are compared character by character. It finds misread words. If the reader misreads the original it can report a difference that does not exist, and if the model and the reader make the same mistake the difference is not seen: this is more likely with PP-StructureV3, which belongs to the same family, and certain when PP-OCRv6 itself has read the document.
 - **MiniCPM-OCR Jev**, `minicpm-ocr-jev`, and **Jev-Vision 2B**, `jev-vision`: a decision model (JEV) looks at each box in the original and in the result and says whether they hold the same text. The interface shows one more metric and, in the **Verifica** step, the list of boxes to check. It says whether a box differs, not where, so it is a second opinion and not a replacement.
 
 PP-OCRv6 found all the 36 boxes altered on purpose out of 54, in Italian and Polish, in about 4 seconds per page. The JEV models take some seconds per box. Asking them about a whole page at once does not work: at that scale letters are too small.

@@ -12,7 +12,7 @@ Copy `.env.example` to `.env`, change what you need, then run `docker compose up
 | `BIND` | `127.0.0.1` | address it listens on |
 | `THREADS` | `4` | threads used by the models |
 | `LAYOUT_MODELS` | all the [layout models](models.md#layout-models) | models that can find the boxes, separated by commas (see [Choosing the models](#choosing-the-models)) |
-| `OCR_MODELS` | PaddleOCR-VL, PP-StructureV3, Xiaomi-OCR-0, GLM-OCR, MiniCPM-OCR | models that can read the text, separated by commas |
+| `OCR_MODELS` | PaddleOCR-VL, PP-StructureV3, Xiaomi-OCR-0, GLM-OCR, MiniCPM-OCR, PP-OCRv6 | models that can read the text, separated by commas |
 | `FORMULA_MODELS` | all the [formula models](models.md#formula-models) | models that can read the formulas for PP-StructureV3, separated by commas |
 | `DESCRIPTION_MODELS` | Qwen3-VL 2B, Qwen3-VL 4B | models that can write the descriptions, separated by commas |
 | `DECISION_MODELS` | Jev-Vision 2B, Qwen3-VL 2B | models that can look for the captions, separated by commas |
@@ -40,7 +40,7 @@ They follow the same rules:
 - The entries are separated by commas, in the order in which the interface shows them. **The first one is selected at start.**
 - Without a value all the models of `.env.example` are there, starting from those tested the most.
 - **With a single entry the choice disappears from the interface**, which has one line less. If the only entry is in `OCR_MODELS`, the last step disappears too, because there is nothing to compare with. The model of the captions is shown only with the descriptions on, and the one of the formulas only with PP-StructureV3, because they have no other use.
-- A reference is the name of a model in Docker Hub (`ai/...`) or Hugging Face (`hf.co/...`). All of them but the layout and formula models can have the [server that runs them](#where-the-models-run) in front.
+- A reference is the name of a model in Docker Hub (`ai/...`) or Hugging Face (`hf.co/...`). All of them but the layout and formula models, and PP-OCRv6, can have the [server that runs them](#where-the-models-run) in front.
 - An entry that cannot be used is left out, and the interface says why.
 - Nothing has to be rebuilt: `docker compose up -d` is enough.
 
@@ -56,7 +56,7 @@ SIMILARITY_MODELS=image,http://jev:8002@minicpm-ocr-jev
 
 In `OCR_MODELS` each entry is one of these:
 
-- **A short name**: `paddleocr-vl`, `pp-structurev3`, `xiaomi-ocr-0`, `glm-ocr` or `minicpm-ocr`.
+- **A short name**: `paddleocr-vl`, `pp-structurev3`, `xiaomi-ocr-0`, `glm-ocr`, `minicpm-ocr` or `pp-ocrv6`. The last one is the [classic OCR](models.md#the-classic-ocr) and runs inside the app, without a server.
 - **The reference of another version of these models**, such as `hf.co/openbmb/MiniCPM-OCR-1.0-gguf:Q4_K_M`. It is recognised by the short name inside the reference and gets the same requests and the same context.
 - **The reference of any other vision model** that its server can run. The server gives the name of a model but not the requests it was trained with, so the app asks with generic ones: plain text, tables in HTML, formulas in LaTeX. A model made for OCR may need its own: add it to `app/bestocr/models.yaml`, where a short name, requests, context and image size are written together, and rebuild the image.
 

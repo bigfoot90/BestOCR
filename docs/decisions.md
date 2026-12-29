@@ -31,6 +31,8 @@ A detector made only for this finds the boxes in about a second. [Ten were measu
 
 It is a small and fast reader. It gives what the vision models do not: the exact place and size of each line, from which come font sizes, paragraphs and lists. The same reading then shows the [words added by a model](verification.md#words-added-by-a-model), at no extra cost.
 
+Its text used to replace that of a model that did not answer. A model that could not even start then gave a complete document in a few seconds, and looked fast. Now PP-OCRv6 is [a model to choose](models.md#the-classic-ocr) like the others, and what a model does not read stays a picture.
+
 ## Two modes
 
 A contract and a text for a language model need different things. The faithful mode keeps the form: stamps, signatures and columns are part of a legal document. The content mode keeps the words and their order, and lets the model divide the page by itself, in one request.

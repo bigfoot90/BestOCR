@@ -8,7 +8,7 @@ The interface is in Italian for now. All its texts are in one file, so [translat
 
 - **Faithful** documents in DOCX, DOC and PDF: columns, tables, formulas, lists, bold and italic, stamps and signatures in their place. Or only the **content**, in Markdown, for a language model.
 - **You check the boxes before the reading**, and the app checks the result after it: it shows what is missing and what a model has added by itself.
-- **Five models that read**, to compare on the same document, and ten that find the boxes. Pictures, stamps and signatures get a description, if you want it.
+- **Six models that read**, to compare on the same document, and ten that find the boxes. Pictures, stamps and signatures get a description, if you want it.
 - **Everything runs on your computer**, unless you choose a server elsewhere.
 
 ## Getting started
