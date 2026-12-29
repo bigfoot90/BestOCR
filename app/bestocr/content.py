@@ -160,4 +160,6 @@ def page_html(page):
     s = DOLLARS.sub(lambda m: keep(f'<span class="tex">{html.escape(m[1])}</span>'), s)
     put = lambda m: kept[int(m[1])]
     out = re.sub(r"\ue000(\d+)\ue001", put, re.sub(r"<p>\ue000(\d+)\ue001</p>", put, HTML.render(s)))
+    if page.get("reading"):  # more is on its way
+        out += f'<p class="pending"><i class="spinner"></i>{html.escape(text("document.reading_page"))}</p>'
     return f'<div class="written">{out or html.escape(text("document.empty_page"))}</div>'

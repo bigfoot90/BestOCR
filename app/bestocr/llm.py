@@ -72,8 +72,8 @@ def judge(spec, text, original, copy):
         raise ModelError("no_probabilities") from e
 
 
-def chat(spec, img, prompt, max_tokens=2048, cancelled=lambda: False, loops=looping, heard=lambda tokens: None):
-    """Returns the text and the real measures of a request. heard: told how many tokens have arrived."""
+def chat(spec, img, prompt, max_tokens=2048, cancelled=lambda: False, loops=looping, heard=lambda tokens, text: None):
+    """Returns the text and the real measures of a request. heard: told now and then how many tokens have arrived and the text so far."""
     path, name = servers.where(spec)
     body = {
         "model": name, "temperature": 0, "max_tokens": max_tokens, "stream": True,
@@ -105,8 +105,8 @@ def chat(spec, img, prompt, max_tokens=2048, cancelled=lambda: False, loops=loop
                     if piece:
                         out.append(piece)
                         n += 1
-                        if n % 20 == 0:
-                            heard(n)
+                        if n % 5 == 0:
+                            heard(n, re.sub(r"<think>.*?(</think>|$)", "", "".join(out), flags=re.S).strip())
                 if loops and n and n % 40 == 0 and loops("".join(out)):
                     loop = True
                     break

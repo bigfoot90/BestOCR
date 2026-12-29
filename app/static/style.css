@@ -140,7 +140,10 @@ button svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke
 .page [style*="--row"] :is(td,th){padding-block:0;line-height:1.2}
 .page tr{height:var(--row)}.page td,.page th{vertical-align:middle}.page .description{background:#f1f3f5;color:#444;font-size:max(1.35cqw,10px);line-height:1.4;padding:.5em .7em;margin:.5em 0}
 .page .pending{display:flex;align-items:center;gap:.6em;color:#666}.spinner{width:1.1em;height:1.1em;flex:none;border:2px solid #b9c0ca;border-top-color:#2456c7;border-radius:50%;animation:spin 1s linear infinite}
-@keyframes spin{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.spinner{animation-duration:4s}}
+@keyframes spin{to{transform:rotate(1turn)}}
+.page .waiting{max-width:100%;border-radius:3px;background:#eef0f3}.page .waiting.now{background:#dbe5fa;animation:reading 1.4s ease-in-out infinite alternate}.page .arrived{animation:arrive .35s ease-out}
+@keyframes reading{to{background:#eef3fd}}@keyframes arrive{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.spinner{animation-duration:4s}.page .waiting.now,.page .arrived{animation:none}}
 /* A formula wider than its box goes out on both sides: it must not be cut. In the content mode it scrolls. */
 .page .display{display:flex;justify-content:center}.page .katex-display{flex:none}.page .written .display{display:block;overflow-x:auto}
 /* Content only: a plain text, with nothing of the look of the original. */

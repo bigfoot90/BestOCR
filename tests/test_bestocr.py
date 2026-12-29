@@ -540,6 +540,74 @@ def test_download_does_not_wait_for_the_descriptions(monkeypatch, scanned, stopp
     assert client.get(f"/api/runs/{run['id']}/download/docx").status_code == 200
 
 
+def test_a_page_grows_while_it_is_read(monkeypatch, scanned):
+    client, doc, url, _ = scanned
+    page = boxes.LAYOUTS[doc]["pages"][0]
+    _texts_at(client, doc, url, [[100, 400 + 100 * i, 700, 460 + 100 * i] for i in range(3)])
+    monkeypatch.setitem(page, "lines", [{"text": f"riga {i}", "bbox": [110, 405 + 100 * i, 600, 440 + 100 * i], "score": 0.99} for i in range(3)])
+    monkeypatch.setattr(imaging, "blank", lambda *a: False)
+    looks = []
+
+    def look():
+        run = next(r for r in engine.RUNS.values() if r["status"] == "running")
+        seen, html = client.get(f"/api/runs/{run['id']}").json()["pages"][0]["seen"], client.get(f"/api/runs/{run['id']}/pages/1.html").text
+        looks.append((seen, re.findall(r">([^<>]*\w[^<>]*)<", html), html.count('class="waiting"'), html.count('class="waiting now"'), html.count("writing")))
+
+    def chat(spec, img, prompt, *a, heard, **k):
+        look()
+        heard(20, "# Un testo\nche")
+        look()
+        return {"text": f"Testo {len(looks)}", "secs": 1, "tokens": 1, "gen_secs": 1, "truncated": False, "loop": False}
+
+    monkeypatch.setattr(llm, "chat", chat)
+    r = _read(client, doc, descriptions=False)
+    assert [x[1:] for x in looks[:4]] == [([], 2, 1, 0), (["Un testo che"], 2, 0, 1), (["Testo 2"], 1, 1, 0), (["Testo 2", "Un testo che"], 1, 0, 1)]
+    assert len({x[0] for x in looks}) == 6 and None not in {x[0] for x in looks}  # each time there is something new to show
+    assert client.get(f"/api/runs/{r['id']}").json()["pages"][0]["seen"] is None and "reading" not in r["pages"][0]
+
+
+def test_nothing_is_left_of_a_page_that_was_being_read(monkeypatch, scanned):
+    client, doc, *_ = scanned
+
+    def chat(spec, img, prompt, *a, heard, **k):
+        heard(20, "Un testo a metà")
+        raise servers.Cancelled()
+
+    monkeypatch.setattr(llm, "chat", chat)
+    for mode, model in (("faithful", "paddleocr-vl"), ("content", "xiaomi-ocr-0")):
+        run = _read(client, doc, descriptions=False, mode=mode, model=model)
+        assert run["status"] == "cancelled" and "metà" not in (engine.run_dir(run) / "run.json").read_text("utf-8")
+
+
+def test_the_size_does_not_change_while_a_text_is_written():
+    said = "Il comune ha approvato il piano delle opere per il prossimo triennio, con interventi su scuole, strade e illuminazione".split()
+    lines = [{"text": " ".join(said[7 * i:7 * i + 7]), "bbox": [100, 100 + 40 * i, 560, 134 + 40 * i]} for i in range(3)]
+    block = lambda status, text: {"id": "a", "type": "text", "bbox": [100, 100, 560, 214], "status": status, "text": text, "lines": lines}
+    look = lambda b, **now: engine.preview({"w": 1240, "h": 1754, "dpi": 150, "blocks": [b], "reading": {"serif": False, **now}})["blocks"][0]
+    whole = look(block("ok", " ".join(said)))
+    for n in (1, 4, 11, 19):
+        b = look(block("pending", ""), block="a", text=" ".join(said[:n]))
+        assert b["text"] == " ".join(said[:n]) and b["style"] == whole["style"]
+
+
+def test_a_whole_page_grows_while_it_is_read(monkeypatch, scanned):
+    client, doc, *_ = scanned
+    looks = []
+
+    def chat(spec, img, prompt, *a, heard, **k):
+        for text in ("# Titolo", "# Titolo\n\nPrimo capoverso\n\n<fcel>A<fc"):
+            heard(20, text)
+            run = next(r for r in engine.RUNS.values() if r["status"] == "running")
+            looks.append((client.get(f"/api/runs/{run['id']}").json()["pages"][0]["seen"], client.get(f"/api/runs/{run['id']}/pages/1.html").text))
+        return {"text": "# Titolo\n\nPrimo capoverso", "secs": 1, "tokens": 1, "gen_secs": 1, "truncated": False, "loop": False}
+
+    monkeypatch.setattr(llm, "chat", chat)
+    run = _read(client, doc, descriptions=False, mode="content", model="xiaomi-ocr-0")
+    assert "Titolo" not in looks[0][1] and content.text("document.empty_page") not in looks[0][1]  # a paragraph is shown when it is complete
+    assert all("spinner" in html for _, html in looks[:2]) and "spinner" not in client.get(f"/api/runs/{run['id']}/pages/1.html").text
+    assert "<h1>Titolo</h1>" in looks[1][1] and "Primo capoverso" in looks[1][1] and "fcel" not in looks[1][1] and looks[0][0] != looks[1][0]
+
+
 def test_pictures_have_the_same_descriptions_whatever_model_reads_the_text(scanned):
     client, doc, _, asked = scanned
     pictures = lambda r: [b["description"] for b in r["pages"][0]["blocks"][:2]]

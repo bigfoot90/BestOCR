@@ -158,7 +158,10 @@ def _block_html(b, gap, W, wpt, cq, crop_url, col, added):
     top, st = f"margin-top:{cq(gap)};", b.get("style") or {}
     x1, y1, x2, y2 = b["bbox"]
     font = f'font-size:{100 * st.get("size", 10) / wpt:.2f}cqw;' + ("font-family:'Liberation Serif','Times New Roman',serif;" if st.get("serif") else "")
-    if needs_crop(b):
+    writing = b.get("waiting") == "writing"
+    if b.get("waiting") and not writing and b["type"] not in config.VISUAL:  # not read yet
+        body = f'<div class="{b["waiting"]}" style="width:{cq(x2 - x1)};height:{cq(y2 - y1)};margin-left:{cq(x1 - col[0])}"></div>'
+    elif needs_crop(b):
         body = f'<img src="{crop_url}{b["id"]}.png" alt="{esc(label(b))}" style="width:{cq(x2 - x1)};aspect-ratio:{x2 - x1:.0f}/{y2 - y1:.0f};margin-left:{cq(x1 - col[0])}">'
     elif b["type"] == "table":
         body = f'<div style="{font}--row:{cq((y2 - y1) / len(b["table"]))}">{textfmt.table_html(b["table"])}</div>'
@@ -188,4 +191,4 @@ def _block_html(b, gap, W, wpt, cq, crop_url, col, added):
     elif b.get("desc_pending"):
         body += f'<p class="description pending"><i class="spinner"></i>{esc(text("document.description_pending"))}</p>'
     data = f' data-added="{esc(json.dumps(added))}"' if added else ""
-    return f'<div class="doc-block" data-id="{b["id"]}"{data} data-y="{100 * y1 / W:.2f}" data-h="{100 * (y2 - y1) / W:.2f}" style="{top}">{body}</div>'
+    return f'<div class="doc-block{" writing" * writing}" data-id="{b["id"]}"{data} data-y="{100 * y1 / W:.2f}" data-h="{100 * (y2 - y1) / W:.2f}" style="{top}">{body}</div>'

@@ -13,7 +13,7 @@ import shutil
 import threading
 import time
 import uuid
-from functools import partial
+from functools import lru_cache, partial
 
 import httpx
 
@@ -288,8 +288,9 @@ def _close(run):
 
 
 def settle(run):
-    """No description is on its way any more."""
+    """No text and no description is on its way any more."""
     for p in run.get("pages", []):
+        p.pop("reading", None)
         for b in p["blocks"] + p.get("figures", []):
             b.pop("desc_pending", None)
             b.pop("desc_doubt", None)
@@ -375,6 +376,7 @@ def _process(run):
         _own_captions(page)
         for b in pictures(page):
             _recall(run, page, b, told, choices=True)
+        page.pop("reading", None)
         page["ready"] = True
         if writer:
             _plan(run, page)
@@ -399,6 +401,7 @@ def _process(run):
             continue
         img, blocks, t = cv2.imread(str(images[i])), page["blocks"], time.perf_counter()
         recon.attach_lines(blocks, page["lines"])
+        page["reading"] = {"serif": recon.page_serif(img, blocks)}  # from here on it can be looked at while it grows
         for b in blocks:  # a box drawn where the classic OCR had seen nothing
             if not b.get("lines") and b["type"] not in config.DESCRIBED:
                 b["lines"] = _lines_in(img, b["bbox"])
@@ -434,7 +437,9 @@ def _process(run):
                 for j, b in enumerate(mine):
                     tick(msg("phase_block", page=i + 1, pages=n, item=j + 1, items=len(mine)), 100 * (i + j / len(mine)) / n)
                     asked += _prompt(model, b) is not None
-                    if why := _recognize(model, img, b, stop, blocks):
+                    heard = lambda _, text: page["reading"].update(block=b["id"], text=text)
+                    heard(0, "")
+                    if why := _recognize(model, img, b, stop, blocks, heard):
                         refused.append(why)
                         run["warnings"] = [w for w in run["warnings"] if w["key"] != "model_failed"]
                         if len(refused) == asked == GIVE_UP:  # it cannot run: a document made of pictures is no use
@@ -492,11 +497,17 @@ def _read_pages(run):
         img, t = cv2.imread(str(images[i])), time.perf_counter()
         phase, expected = msg("phase_whole", page=i + 1, pages=n), max(80, sum(len(l["text"]) for l in page["lines"]) / 2.5)  # tokens
         tick(phase, 100 * i / n)
+        page["reading"] = {"text": ""}
+
+        def heard(tokens, text):
+            tick(phase, 100 * (i + min(0.95, tokens / expected)) / n)
+            page["reading"]["text"] = text
+
         if old := known.get(page["image"]):
             page.update({k: old[k] for k in ("markdown", "tokens", "gen_secs", "whole_read")}, reused=True)
         elif not imaging.blank(img, [0, 0, page["w"], page["h"]]):
             try:
-                _read_page(run, spec, img, page, stop, lambda tokens: tick(phase, 100 * (i + min(0.95, tokens / expected)) / n))
+                _read_page(run, spec, img, page, stop, heard)
             except servers.Unreachable:
                 raise
             except servers.ModelError as e:
@@ -506,6 +517,7 @@ def _read_pages(run):
             _check_page(run, page)
         for f in page["figures"]:
             _recall(run, page, f, told, choices=True)
+        del page["reading"]
         page["ready"] = True
         if writer:
             _plan(run, page)
@@ -710,7 +722,11 @@ def _prompt(spec, b):
     return None if b["type"] in ("image", "chart", "signature") else spec["prompt"].get(_task(b))
 
 
-def _recognize(spec, img, b, stop, blocks=()):
+def _said(answer):
+    return re.sub(r"^#{1,6}\s+", "", textfmt.reflow(answer), flags=re.M)
+
+
+def _recognize(spec, img, b, stop, blocks=(), heard=lambda tokens, text: None):
     """Reads a box with the model. If its server refuses, the reason is returned."""
     if (prompt := _prompt(spec, b)) is None:
         b["status"] = "ok"  # the original crop is kept
@@ -718,7 +734,7 @@ def _recognize(spec, img, b, stop, blocks=()):
     key = _task(b)
     try:
         r = llm.chat(spec, imaging.crop(img, recon.text_area(b, blocks) if key == "text" else b["bbox"], 0 if key == "text" else 8), prompt,
-                     4096 if key == "table" else 2048, stop, loops=None if key == "table" else llm.looping)
+                     4096 if key == "table" else 2048, stop, loops=None if key == "table" else llm.looping, heard=heard)
     except servers.ModelError as e:
         b.update(status="failed", notes=[e.message])
         if isinstance(e, servers.Unreachable):
@@ -734,8 +750,7 @@ def _recognize(spec, img, b, stop, blocks=()):
     elif key == "formula":
         _set_formula(b, r["text"], cut=r["truncated"] or r["loop"])
     else:
-        t = textfmt.reflow(r["text"])
-        b["text"] = re.sub(r"^#{1,6}\s+", "", t, flags=re.M)
+        b["text"] = _said(r["text"])
     if not b["text"] and not b.get("table") and b["status"] == "ok":
         b.update(status="failed", notes=[msg("no_text")])
 
@@ -749,6 +764,53 @@ def _set_formula(b, answer, cut=False):
         b.update(text="", status="failed", notes=[msg("formula_not_read")])
 
 
+def _spans(page):
+    """Left and right side of the column of each text {block id: (left, right)}."""
+    out, sides = {}, (min((b["bbox"][0] for b in page["blocks"]), default=0), max((b["bbox"][2] for b in page["blocks"]), default=0))
+    for f in recon.bands(page["blocks"], page["w"], page["h"]):
+        for c in f["cols"]:
+            out.update({b["id"]: sides if len(f["cols"]) == 1 else (c["x1"], c["x2"]) for b in c["blocks"] if b["type"] not in config.DESCRIBED})
+    return out
+
+
+def seen(page):
+    """How far the page at work has been read: it changes when there is more to show. None if it is not at work."""
+    now = page.get("reading")
+    return None if now is None else f"{sum(b['status'] != 'pending' for b in page['blocks'])}-{now.get('block', '')}-{len(now.get('text', ''))}"
+
+
+@lru_cache(300)
+def _quick_look(block, span, dpi, serif):
+    """Kept because a page at work is asked for every second, and the model needs the processor. block: as JSON."""
+    b = json.loads(block)
+    recon.style_text(b, span, dpi, serif)
+    return b["style"]
+
+
+def preview(page):
+    """A page at work as far as it has been read. Its look is a quick estimate from its lines: the real one is measured when it is complete."""
+    now = page.get("reading") or {}
+    if "markdown" in page:  # read whole: the paragraph being written may be half a table
+        return {**page, "markdown": content.markdown(now.get("text", "").rpartition("\n\n")[0])}
+    page = {**page, "blocks": [{**b, "style": {}} for b in page["blocks"]]}
+    spans = _spans(page)
+    for b in page["blocks"]:
+        measure = b["text"]
+        if b["status"] == "pending":
+            mine = b["id"] == now.get("block")
+            b["text"] = _said(now.get("text", "")) if mine and b["id"] in spans else ""
+            b["waiting"] = "writing" if b["text"] else "waiting now" if mine else "waiting"
+            measure = " ".join(l["text"] for l in b.get("lines", []))  # so that the size does not change at each word
+        if b["id"] in spans and b["text"]:
+            known = {"type": b["type"], "bbox": b["bbox"], "text": measure, "lines": b.get("lines", [])}
+            b["style"] = dict(_quick_look(json.dumps(known), tuple(spans[b["id"]]), page["dpi"], now.get("serif", False)))
+    recon.harmonize(page["blocks"])
+    for b in page["blocks"]:
+        if b["type"] in ("table", "formula"):
+            b["style"] = {"size": recon.body_size(page["blocks"]), "serif": now.get("serif", False)}
+    return page
+
+
 def _finish_page(img, page):
     for b in page["blocks"]:
         if b["type"] not in config.DESCRIBED:
@@ -756,20 +818,13 @@ def _finish_page(img, page):
     strokes = [b["style"]["stroke"] / max(1, _line_h(b)) for b in page["blocks"]
                if b["type"] == "text" and b.get("style", {}).get("stroke") and b.get("lines")]
     ref = sorted(strokes)[len(strokes) // 2] if len(strokes) >= 3 else None
-    serif, spans = recon.page_serif(img, page["blocks"]), {}
-    for f in recon.bands(page["blocks"], page["w"], page["h"]):
-        for c in f["cols"]:
-            for b in c["blocks"]:
-                if b["type"] in config.DESCRIBED:
-                    continue
-                st = b["style"]
-                if ref and b.get("lines") and st.get("stroke") and b["type"] == "text":
-                    st["bold"] = st["stroke"] / _line_h(b) > ref * 1.35
-                alone = len(f["cols"]) == 1
-                span = (min(x["bbox"][0] for x in page["blocks"]), max(x["bbox"][2] for x in page["blocks"])) \
-                    if alone else (c["x1"], c["x2"])
-                recon.style_text(b, span, page["dpi"], serif)
-                spans[b["id"]] = span
+    serif, spans = recon.page_serif(img, page["blocks"]), _spans(page)
+    for b in page["blocks"]:
+        if b["id"] in spans:
+            st = b["style"]
+            if ref and b.get("lines") and st.get("stroke") and b["type"] == "text":
+                st["bold"] = st["stroke"] / _line_h(b) > ref * 1.35
+            recon.style_text(b, spans[b["id"]], page["dpi"], serif)
     formatting.format_page(img, page, serif, spans)
     recon.harmonize(page["blocks"])
     for b in page["blocks"]:

@@ -795,7 +795,7 @@ function drawMarkdown() {
   const pane = $("pane-markdown");
   fillSlots(pane, () => el("section"));
   slots(pane).forEach((e, i) => {
-    const text = S.run.composed || contentOnly() && S.run.pages[i]?.ready ? `${i ? "---\n\n" : ""}${S.markdown[i]}\n` : t("page_wait");
+    const text = S.run.composed || S.run.pages[i]?.ready ? `${i ? "---\n\n" : ""}${S.markdown[i]}\n` : t(seen(S.run, i + 1) ? "page_wait" : "page_next");
     if (e.textContent !== text) e.textContent = text;
   });
 }
@@ -824,9 +824,11 @@ async function updateDescriptions(old) {
     restorePlace();
   }
 }
+/** How far a page still to be completed has been read, if it is at work. */
+const seen = (run, n) => active(run) && !run.pages[n - 1]?.ready && run.pages[n - 1]?.seen;
 /* Rebuilt pages are filled when they are about to come on screen. */
 /** What a rebuilt page depends on: when it changes, the page on screen is out of date. */
-const pageKey = (run, n) => { const p = run.pages[n - 1]; return [run.id, p?.ready || `${run.composed}${active(run)}`, digest((p?.blocks || []).map((b) => b.description || !!b.desc_pending).join("\n"))].join(); };
+const pageKey = (run, n) => { const p = run.pages[n - 1]; return [run.id, p?.ready || seen(run, n) || `${run.composed}${active(run)}`, digest((p?.blocks || []).map((b) => b.description || !!b.desc_pending).join("\n"))].join(); };
 const digest = (s) => [...s].reduce((h, c) => Math.imul(h, 31) + c.codePointAt(0) | 0, 7);
 const near = new Set();
 const sight = new IntersectionObserver((list) => {
@@ -834,20 +836,19 @@ const sight = new IntersectionObserver((list) => {
 }, {root: $("pane-formatted"), rootMargin: "100% 0px"});
 function drawFormatted() {
   const pane = $("pane-formatted"), before = slots(pane);
-  fillSlots(pane, () => el("article", {className: "sheet page"}));
+  fillSlots(pane, () => el("article", {className: "sheet page", onclick: (e) => { const block = e.target.closest("[data-id]"); if (block) choose(block.dataset.id, e); }}));
   if (slots(pane)[0] !== before[0]) { sight.disconnect(); near.clear(); slots(pane).forEach((e) => sight.observe(e)); }
   near.forEach(fillFormatted);
 }
 const fillFormatted = guard(async (box) => {
   const n = +box.dataset.page, key = S.run && pageKey(S.run, n);
   if (S.step !== "result" || S.view !== "formatted" || box.dataset.shown === key || box.dataset.wanted === key) return;
-  if (!S.run.pages[n - 1]?.ready) { box.replaceChildren(el("p", {className: "empty"}, t(active(S.run) ? "page_wait" : contentOnly() ? "run_first_content" : "run_first"))); box.dataset.shown = key; return; }
+  if (!S.run.pages[n - 1]?.ready && !seen(S.run, n)) { box.replaceChildren(el("p", {className: "empty"}, t(active(S.run) ? "page_next" : contentOnly() ? "run_first_content" : "run_first"))); box.dataset.shown = key; return; }
   box.dataset.wanted = key;
   try {
     if (!await fillPage(box, S.run, n, () => box.dataset.wanted === key && S.step === "result" && S.view === "formatted" && S.run?.id === key.split(",")[0])) return;
   } finally { if (box.dataset.wanted === key) box.dataset.wanted = ""; }
   box.dataset.shown = key;
-  box.querySelectorAll("[data-id]").forEach((e) => e.addEventListener("click", (k) => choose(e.dataset.id, k)));
   mark(); restorePlace(); // what was filled can be taller than the room left for it
 }, true);
 

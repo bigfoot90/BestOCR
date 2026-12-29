@@ -90,7 +90,7 @@
     "jev_ok": "{model} non segnala riquadri diversi.", "jev_check": "Da controllare secondo {model}", "jev_text": "Testo", "jev_probability": "Probabilità che sia uguale",
     "real_error": "Misura l'errore reale con un testo corretto", "reference": "Testo corretto di tutto il documento", "compute": "Calcola gli errori",
     "real_result": "Caratteri sbagliati {cer}, parole sbagliate {wer} su {words} parole.",
-    "download_wait": "Si abilita quando il documento è ricomposto", "page_wait": "Questa pagina è in elaborazione.",
+    "download_wait": "Si abilita quando il documento è ricomposto", "page_wait": "Questa pagina è in elaborazione.", "page_next": "Pagina ancora da elaborare.",
 
     "compare_choose": "Leggi con altri modelli", "compare_same_boxes": "Ogni modello legge gli stessi riquadri: cambia solo il testo riconosciuto. Le descrizioni già generate vengono riutilizzate.",
     "compare_start_one": "Leggi con {model}", "compare_start_many": "Leggi con {count} modelli",
@@ -141,7 +141,7 @@
     "native_f1": ["Parole come nel PDF", "F1 sulle parole rispetto al testo già presente nel PDF. Non disponibile per le scansioni."]
   },
   "document": {
-    "description_pending": "Descrizione in arrivo…",
+    "description_pending": "Descrizione in arrivo…", "reading_page": "Lettura della pagina in corso…",
     "chart_value": "Valore",
     "chart_estimated": "Valori stimati dal disegno: sul grafico non sono scritti.",
     "empty_page": "Nessun elemento riconosciuto in questa pagina."

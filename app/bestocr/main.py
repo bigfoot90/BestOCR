@@ -360,7 +360,7 @@ def run(i: str):
     ids = {b["id"] for p in r["pages"] for b in engine.pictures(p)}
     known = lambda blocks: [{k: v for k, v in b.items() if k not in ("desc_made", "desc_doubt", "caption_made")} | {"picture": b["id"] in ids} for b in blocks]
     return {**_summary(r), "pages": [{k: p[k] for k in ("n", "w", "h", "dpi", "angle", "image", "columns")}
-                                     | {"ready": p.get("ready", True), "compare": p.get("compare"), "blocks": known(p["blocks"]), "figures": known(p.get("figures", []))} for p in r["pages"]]}
+                                     | {"ready": p.get("ready", True), "seen": engine.seen(p), "compare": p.get("compare"), "blocks": known(p["blocks"]), "figures": known(p.get("figures", []))} for p in r["pages"]]}
 
 
 def get_describable(i, ref=None, seeker=None, ids=None, write=True):
@@ -463,6 +463,8 @@ def crop(i: str, b: str):
 def formatted(i: str, n: int):
     r = get_run(i)
     p = next((p for p in r["pages"] if p["n"] == n), None) or fail(404, "page_not_found")
+    if not p.get("ready", True):
+        p = engine.preview(p)
     return Response(content.page_html(p) if engine.whole(r) else render.page_html(p, f"/api/runs/{i}/crops/"), media_type="text/html")
 
 
