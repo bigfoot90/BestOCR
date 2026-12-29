@@ -1228,6 +1228,69 @@ def test_the_classic_ocr_is_a_model_like_the_others(monkeypatch, scanned):
     assert _finished(lambda: engine.RUNS[again])["metrics"]["reused"] == 3  # the same without naming it
 
 
+@pytest.fixture
+def mixed(monkeypatch, scanned):
+    """A page with a table, a formula and a text, read by the classic OCR and, only for the first two, by another model."""
+    client, doc, url, asked = scanned
+    monkeypatch.setitem(boxes.LAYOUTS[doc]["pages"][0], "lines", [{"text": "Testo letto", "bbox": [110, 820, 200, 844], "score": 0.99}])
+
+    def chat(spec, img, prompt, *a, **k):
+        asked.append((spec["name"], prompt))
+        text = "<table><tr><td>1</td></tr></table>" if "Table" in prompt or "table" in prompt else "x^2"
+        return {"text": text, "secs": 1, "tokens": 10, "gen_secs": 1, "truncated": False, "loop": False}
+
+    monkeypatch.setattr(llm, "chat", chat)
+    page = client.get(url).json()["pages"][0]["blocks"]
+    client.put(f"{url}/pages/1", json={"blocks": [{"id": b["id"], "bbox": b["bbox"], "type": k} for b, k in zip(page, ["table", "formula", "text"])]})
+    yield client, doc, asked, lambda **o: _read(client, doc, **{"model": "pp-ocrv6", "descriptions": False, **o})
+
+
+def test_tables_and_formulas_can_be_read_by_another_model(monkeypatch, mixed):
+    client, doc, asked, read = mixed
+    kept, room = [], servers.make_room
+    monkeypatch.setattr(servers, "make_room", lambda keep, specs: kept.append([s.get("name") for s in keep]) or room(keep, []))
+    r = read(tables="glm-ocr")
+    table, formula, text = r["pages"][0]["blocks"]
+    assert r["status"] == "done" and not r["warnings"] and r["model_name"] == "PP-OCRv6 + GLM-OCR"
+    assert (table["table"][0][0]["text"], formula["text"], text["text"]) == ("1", "x^2", "Testo letto")
+    assert asked == [("GLM-OCR", "Table Recognition:"), ("GLM-OCR", "Formula Recognition:")]  # the text is not asked to it
+    assert kept[0][0] == "GLM-OCR"  # it is the one that takes the memory
+    assert r["metrics"]["tokens"] == 20
+    assert read(tables="glm-ocr")["metrics"]["reused"] == 3 and len(asked) == 2
+    r = read(tables="paddleocr-vl")
+    assert [name for name, _ in asked[2:]] == ["PaddleOCR-VL 1.8"] * 2 and r["metrics"]["reused"] == 1  # only what the other one had read
+    r = read()  # without it they stay pictures, as before
+    assert r["model_name"] == "PP-OCRv6" and not r["pages"][0]["blocks"][0]["table"] and len(asked) == 4
+    r = read(model="glm-ocr", tables="paddleocr-vl")  # a model that reads everything does not need it
+    assert r["model_name"] == "GLM-OCR" and {name for name, _ in asked[4:]} == {"GLM-OCR"} and len(asked) == 7
+
+
+def test_the_model_for_tables_and_formulas_has_to_be_there(monkeypatch, mixed):
+    client, doc, asked, _ = mixed
+    ask = lambda **o: client.post(f"/api/documents/{doc}/runs", json={"model": "pp-ocrv6", "descriptions": False, **o})
+    assert ask(tables="gone").status_code == 404
+    monkeypatch.setattr(servers, "find", lambda spec, seen: None)
+    r = ask(tables="glm-ocr")
+    assert r.status_code >= 400 and "GLM-OCR" in r.text and not asked
+    assert ask().status_code == 200 and ask(tables="pp-ocrv6").status_code == 200  # it needs no server
+
+
+def test_tables_and_formulas_can_be_read_by_structure(monkeypatch, mixed):
+    client, doc, asked, read = mixed
+    sent = []
+
+    def post(url, data, **k):
+        wanted = [b["label"] for b in json.loads(data["boxes"])]
+        sent.append((data["formula"], wanted))
+        return types.SimpleNamespace(status_code=200, json=lambda: {"contents": ["y^2" if w == "formula" else "<table><tr><td>2</td></tr></table>" for w in wanted]})
+
+    monkeypatch.setattr(engine.httpx, "post", post)
+    table, formula, text = read(tables="pp-structurev3", formula="unimernet")["pages"][0]["blocks"]
+    assert (table["table"][0][0]["text"], formula["text"], text["text"]) == ("2", "y^2", "Testo letto") and not asked
+    read(tables="pp-structurev3", formula="pp-formulanet-s")
+    assert sent == [("UniMERNet", ["table", "formula"]), ("PP-FormulaNet-S", ["formula"])]
+
+
 def test_models_that_read_the_formulas_of_structure(monkeypatch, scanned):
     client, doc, url, _ = scanned
     c, sent = engine.config, []

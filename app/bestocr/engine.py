@@ -167,10 +167,10 @@ def start(doc_id, model, options):
     lay = boxes.LAYOUTS[doc_id]
     if not options["comparison"]:
         _stop_all(doc_id)
-    run = {"id": uuid.uuid4().hex[:12], "doc": doc_id, "model": model, "model_name": config.MODELS[model]["name"],
-           "options": {**lay["options"], **options}, "boxes": None, "layout_model": None,
+    run = {"id": uuid.uuid4().hex[:12], "doc": doc_id, "model": model, "options": {**lay["options"], **options}, "boxes": None, "layout_model": None,
            "status": "queued", "composed": False, "phase": msg("queued"), "progress": 0, "created": time.time(),
            "pages": [], "metrics": {}, "error": None, "warnings": []}
+    run["model_name"] = " + ".join(dict.fromkeys((config.MODELS[model]["name"], reader(run)["name"])))
     run_dir(run).mkdir(parents=True, exist_ok=True)
     if not whole(run):
         _take_pages(run)
@@ -357,17 +357,18 @@ def _judge(run, spec):
 def _process(run):
     """Reads the confirmed boxes and rebuilds the pages. Then, with the document already available, verification and descriptions."""
     import cv2
-    spec, opt = config.MODELS[run["model"]], run["options"]
+    spec, opt, other = config.MODELS[run["model"]], run["options"], reader(run)  # other: for tables and formulas, usually the same
     stop = lambda: run["id"] in _cancel
     t_start, n = time.perf_counter(), len(run["pages"])
     T = {"ocr": 0.0, "descriptions": 0.0, "verification": 0.0}
     run["status"] = "running"
     tick = lambda phase, p: _tick(run, phase, p)
-    tick(msg("phase_prepare", model=spec["name"]), 0)
+    tick(msg("phase_prepare", model=other["name"]), 0)
     images = [run_dir(run) / f"page-{p['n']}.png" for p in run["pages"]]
     known, told, judged, run["reads"] = _known(run), _told(run), _judged(run), {}
     writer = servers.ready(descriptor(run))  # without it, no loader
-    formula = config.FORMULAS[opt["formula"]]["name"] if spec["engine"] == "structure" else ""  # PP-StructureV3 can use more than one
+    formula = config.FORMULAS[opt["formula"]]["name"] if other["engine"] == "structure" else ""  # PP-StructureV3 can use more than one
+    by = {"formula": formula} if other is spec else {"table": other["id"], "formula": f"{other['id']} {formula}".strip()}  # who reads them, for the keys
 
     def show(page):
         """A finished page can be looked at while the rest goes on."""
@@ -381,15 +382,15 @@ def _process(run):
 
     finished, kept = _finished(run), []
     for page in run["pages"]:  # those where no box has changed are taken as they are, before the others are read
-        page["key"] = _page_key(page, formula)
+        page["key"] = _page_key(page, by)
         if old := finished.get(page["key"]):
             kept += _take_over(run, page, *old)
             run["reads"].update({b["key"]: known[b["key"]] for b in page["blocks"] if b.get("key") in known})
             show(page)
     if not all(p["ready"] for p in run["pages"]):
         _make_room(run)
-        if spec["engine"] == "chat":
-            if note := servers.prepare(spec):
+        if other["engine"] == "chat":
+            if note := servers.prepare(other):
                 run["warnings"].append(note)
 
     asked, refused = 0, []
@@ -403,7 +404,7 @@ def _process(run):
                 b["lines"] = _lines_in(img, b["bbox"])
                 page["lines"] += b["lines"]  # the search for additions needs them too
         for b in blocks:
-            b["key"] = _key(page, b, blocks, formula)
+            b["key"] = _key(page, b, blocks, by)
         todo = []
 
         def remember(read):
@@ -417,26 +418,29 @@ def _process(run):
                 b.update(old, reused=True)
             else:
                 todo.append(b)
-        if spec["engine"] == "structure":
-            tick(msg("phase_structure", page=i + 1, pages=n), 100 * i / n)
-            _structure(spec["url"], images[i], todo, opt["language"], formula, blocks)
-        elif spec["engine"] == "ocr":
-            spent = page.get("lines_s", 0)  # its work was done while looking for the boxes
-            T["ocr"], t_start = T["ocr"] + spent, t_start - spent
-            for b in todo:
-                _join_lines(b)
-        else:
-            remember(blocks)
-            for j, b in enumerate(todo):
-                tick(msg("phase_block", page=i + 1, pages=n, item=j + 1, items=len(todo)), 100 * (i + j / len(todo)) / n)
-                asked += _prompt(spec, b) is not None
-                if why := _recognize(spec, img, b, stop, blocks):
-                    refused.append(why)
-                    run["warnings"] = [w for w in run["warnings"] if w["key"] != "model_failed"]
-                    if len(refused) == asked == GIVE_UP:  # it cannot run: a document made of pictures is no use
-                        raise servers.ModelError("model_refuses", model=spec["name"], detail=why)
-                    run["warnings"] += [msg("model_failed", model=spec["name"], count=len(refused), total=asked, detail=refused[0])]
-                remember([b])
+        aside = [b for b in todo if other is not spec and b["type"] in ("table", "formula")]
+        rest = [b for b in todo if b["type"] not in ("table", "formula")] if aside else todo
+        for model, mine in [(spec, rest), (other, aside)][:1 + bool(aside)]:
+            if model["engine"] == "structure":
+                tick(msg("phase_structure", page=i + 1, pages=n), 100 * i / n)
+                _structure(model["url"], images[i], mine, opt["language"], formula, blocks)
+            elif model["engine"] == "ocr":
+                spent = page.get("lines_s", 0)  # its work was done while looking for the boxes
+                T["ocr"], t_start = T["ocr"] + spent, t_start - spent
+                for b in mine:
+                    _join_lines(b)
+            else:
+                remember(blocks)
+                for j, b in enumerate(mine):
+                    tick(msg("phase_block", page=i + 1, pages=n, item=j + 1, items=len(mine)), 100 * (i + j / len(mine)) / n)
+                    asked += _prompt(model, b) is not None
+                    if why := _recognize(model, img, b, stop, blocks):
+                        refused.append(why)
+                        run["warnings"] = [w for w in run["warnings"] if w["key"] != "model_failed"]
+                        if len(refused) == asked == GIVE_UP:  # it cannot run: a document made of pictures is no use
+                            raise servers.ModelError("model_refuses", model=model["name"], detail=why)
+                        run["warnings"] += [msg("model_failed", model=model["name"], count=len(refused), total=asked, detail=refused[0])]
+                    remember([b])
         remember(blocks)
         for b in blocks:
             for ref, answer in judged.get((b["key"], _words(b)), {}).items():
@@ -563,10 +567,10 @@ def _known(run):
     return {k: v for r in _others(run) if r["model"] == run["model"] for k, v in r.get("reads", {}).items() if ":chart:" not in k}
 
 
-def _page_key(page, formula):
+def _page_key(page, by):
     """Tells whether a page has the same boxes, in the same order, and would be read by the same models."""
     kinds = [[b["type"], *(round(v) for v in b["bbox"])] for b in page["blocks"]]
-    data = [page["n"], page["image"], kinds, formula if any(k[0] == "formula" for k in kinds) else ""]
+    data = [page["n"], page["image"], kinds, " ".join(by[k] for k in sorted({k[0] for k in kinds}) if by.get(k))]
     return hashlib.md5(json.dumps(data).encode()).hexdigest()[:12]
 
 
@@ -605,6 +609,12 @@ def _judged(run):
     return out
 
 
+def reader(run):
+    """The model that reads the tables and the formulas of a run: another one of the list, if it was chosen for the classic OCR, which does not know them."""
+    spec = config.MODELS.get(run["model"], {})
+    return config.MODELS.get(run["options"].get("tables"), spec) if spec.get("engine") == "ocr" else spec
+
+
 def descriptor(run):
     """The model that describes the pictures of a run. If it is no longer in the list, the first one takes its place."""
     return config.DESCRIPTORS.get(run["options"].get("descriptor")) or config.DESCRIPTOR
@@ -617,7 +627,7 @@ def decider(run):
 
 def _make_room(run, spec=None):
     """Only the model that reads and the one about to work, usually the one that describes, stay in memory: with a third one, 16-20 GB may not be enough."""
-    keep = [config.MODELS.get(run["model"], {}), spec or descriptor(run)]
+    keep = [reader(run), spec or descriptor(run)]
     servers.make_room(keep, [s for group in config.lists().values() for s in group.values()])
 
 
@@ -632,10 +642,10 @@ def _figure_key(page, b):
     return *_picture_key(page, b), tuple(sorted(near)) if b["type"] in ("image", "chart") else ()
 
 
-def _key(page, b, blocks, formula=""):
+def _key(page, b, blocks, by={}):
     area = b["bbox"] if b["type"] in config.DESCRIBED else recon.text_area(b, blocks)
     kind = b["type"] if b["type"] in config.DESCRIBED else "text"
-    return ":".join([page["image"], kind, *(str(round(v)) for v in area), *([formula] if formula and kind == "formula" else [])])
+    return ":".join([page["image"], kind, *(str(round(v)) for v in area), *([by[kind]] if by.get(kind) else [])])
 
 
 def _lines_in(img, box):
@@ -681,7 +691,7 @@ def _structure(url, path, blocks, language, formula, page=()):
 
 
 def _join_lines(b):
-    """Reads a box with the classic OCR: its lines are those that found the boxes. Tables and formulas, which it does not know, stay pictures."""
+    """Reads a box with the classic OCR: its lines are those that found the boxes. Tables and formulas, which it does not know, stay pictures if no other model reads them."""
     b["status"] = "ok"
     if b["type"] in config.DESCRIBED:
         return

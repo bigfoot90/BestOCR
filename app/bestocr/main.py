@@ -321,6 +321,7 @@ class Options(BaseModel):
     descriptor: str = config.DESCRIPTOR["ref"]
     decider: str = config.DECIDER["ref"]  # looks for the captions of the pictures to describe
     similarity: str = config.SIMILARITY["id"]  # how the words are checked
+    tables: str = ""  # with the classic OCR only: the model that reads tables and formulas, one of the same list. Empty: they stay pictures
     formula: str = ""  # with PP-StructureV3 only. Empty: the first of the list
     comparison: bool = False  # made for the comparison: it does not replace the result on screen
     mode: Literal["faithful", "content"] = "faithful"  # content: whole pages, only their Markdown
@@ -341,12 +342,15 @@ def process(i: str, o: Options):
     spec = config.MODELS.get(o.model) or fail(404, "model_not_found")
     if whole and not spec.get("page"):
         fail(422, "model_needs_boxes", model=spec["name"])
+    other = spec
+    if spec["engine"] == "ocr" and o.tables:
+        other = config.MODELS.get(o.tables) or fail(404, "model_not_found")
     if o.formula not in config.FORMULAS:
         o.formula = next(iter(config.FORMULAS))
     with usable():
-        servers.require(spec)
-        if spec["engine"] == "structure":
-            servers.require(config.formula(o.formula, spec))
+        servers.require(other)
+        if other["engine"] == "structure":
+            servers.require(config.formula(o.formula, other))
     return _summary(engine.start(i, o.model, o.model_dump(exclude={"model"})))
 
 

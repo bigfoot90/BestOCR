@@ -11,7 +11,7 @@ import {drawVerification} from "./verification.js";
 
 const DPI = [100, 150, 200, 300, 400, 600];
 const ZOOMS = [50, 75, 100, 125, 150, 200, 300];
-const LAYOUT_SETTINGS = ["sheet", "sheet-width", "sheet-height", "layout", "language", "dpi"], DESCRIPTION_SETTINGS = ["descriptions", "descriptor", "decider"], READING_SETTINGS = ["model", "formula", ...DESCRIPTION_SETTINGS, "similarity"];
+const LAYOUT_SETTINGS = ["sheet", "sheet-width", "sheet-height", "layout", "language", "dpi"], DESCRIPTION_SETTINGS = ["descriptions", "descriptor", "decider"], READING_SETTINGS = ["model", "tables", "formula", ...DESCRIPTION_SETTINGS, "similarity"];
 const DOCKED = matchMedia("(min-width:900px)"), WIDE = matchMedia("(min-width:1200px)");
 const currentModel = () => S.conf.models.find((m) => m.id === $("model").value);
 
@@ -82,7 +82,7 @@ async function loadConf() {
   if (!S.conf.models.some((m) => m.page)) S.mode = "faithful";
   const first = !$("model").value;
   modelOptions();
-  for (const id of ["layout", "formula", ...Object.keys(HELPERS)]) {
+  for (const id of ["layout", "tables", "formula", ...Object.keys(HELPERS)]) {
     const chosen = $(id).value, list = helpers(id);
     fill($(id), list.map((m) => modelOption(m.value, m)));
     $(id).value = chosen || list[0].value;
@@ -103,7 +103,7 @@ function fill(select, items) {
 }
 /** The models beside the one that reads: setting -> their list. */
 const HELPERS = {descriptor: "descriptors", decider: "deciders", similarity: "similarities"};
-const helpers = (id) => S.conf[HELPERS[id] || `${id}s`].map((m) => ({...m, value: HELPERS[id] && id !== "similarity" ? m.ref : m.id, name: m.name || t(`${id}_${m.id}`)}));
+const helpers = (id) => id === "tables" ? [{value: "", name: t("tables_none"), ready: true}, ...S.conf.models.filter((m) => m.engine !== "ocr").map((m) => ({...m, value: m.id}))] : S.conf[HELPERS[id] || `${id}s`].map((m) => ({...m, value: HELPERS[id] && id !== "similarity" ? m.ref : m.id, name: m.name || t(`${id}_${m.id}`)}));
 const everyModel = () => [...S.conf.models, ...["layout", "formula", ...Object.keys(HELPERS)].flatMap(helpers)];
 const chosenOf = ({id, value}) => helpers(id).find((m) => m.value === value);
 const helper = (id) => chosenOf({id, value: $(id).value});
@@ -133,18 +133,22 @@ const once = (models) => models.filter((m, i) => models.findIndex((x) => same(x,
 const arrived = new Set(); // names of the models downloaded while the page is open
 const failure = (m) => t("download_failed_of", {model: m.name, detail: m.pull.error});
 const gigabytes = (size) => t("gigabytes", {size: num(size, 2)});
-/** The models that a reader needs: PP-StructureV3 leaves the formulas to another one. */
-const parts = (m, formula = $("formula").value) => m.engine === "structure" ? [m, chosenOf({id: "formula", value: formula}) || helper("formula")] : [m];
+/** The models that a reader needs, [setting, model]: the classic OCR can leave tables and formulas to another one, PP-StructureV3 leaves the formulas. */
+function parts(m, o = reading()) {
+  const other = m.engine === "ocr" && S.conf.models.find((x) => x.id === o.tables);
+  return [["model", m], ["tables", other], ["formula", (other || m).engine === "structure" && (chosenOf({id: "formula", value: o.formula}) || helper("formula"))]].filter(([, x]) => x);
+}
+const uses = (id) => parts(currentModel()).some(([x]) => x === id);
 /** The models used with the settings on screen: [setting, model]. That of the layout has done its work after the first step. */
 function inUse(step = S.step) {
-  const describe = $("descriptions").checked, whole = contentOnly(), [reader, formula] = parts(currentModel());
-  return [["layout", step === "document" && !whole && helper("layout")], ["model", reader], ["formula", formula], ["descriptor", describe && helper("descriptor")],
+  const describe = $("descriptions").checked, whole = contentOnly();
+  return [["layout", step === "document" && !whole && helper("layout")], ...parts(currentModel()), ["descriptor", describe && helper("descriptor")],
     ["decider", describe && !whole && helper("decider")], ["similarity", !whole && helper("similarity")]].filter(([, m]) => m);
 }
 const lacking = (step) => once(inUse(step).map(([, m]) => m).filter((m) => !m.ready));
 /** The missing ones that the confirmation of the boxes would use: a result still valid is not read again. */
 function lackingHere() {
-  const run = upToDate(), kept = (id) => run && (["model", "formula"].includes(id) || run.options[id] === $(id).value && (id === "similarity" || run.options.descriptions && !run.undescribed));
+  const run = upToDate(), kept = (id) => run && (["model", "tables", "formula"].includes(id) || run.options[id] === $(id).value && (id === "similarity" || run.options.descriptions && !run.undescribed));
   return once(inUse().filter(([id, m]) => !m.ready && !kept(id)).map(([, m]) => m));
 }
 /** Downloads what is missing among these models, where their server can do it. */
@@ -231,13 +235,13 @@ function settings() {
   if (beside) for (const id of DESCRIPTION_SETTINGS) { $(id).disabled = false; $(id).closest("label").title = t(`${id}_help`); }
   if (beside) $("similarity").disabled = active(S.run);
   $("decider").closest("label").title = t("decider_help");
-  if (second) $("formula").closest("label").title = t("formula_help");
+  if (second) for (const id of ["tables", "formula"]) $(id).closest("label").title = t(`${id}_help`);
   $("similarity").closest("label").title = t(beside && active(S.run) ? "similarity_wait" : "similarity_help");
   for (const id of ["sheet", "language", "dpi"]) $(id).closest("label").hidden = whole; // they shape the copy of the document
   $("mode").hidden = !S.conf.models.some((m) => m.page);
   for (const e of $("mode").querySelectorAll("input")) { e.checked = e.value === S.mode; e.disabled = !!S.uploading; }
   $("model-kind").textContent = t(`model_${currentModel().kind}`);
-  for (const [id, wanted] of [["model", true], ["formula", !whole && currentModel().engine === "structure"], ["layout", !whole], ["descriptor", describe || beside], ["decider", describe && !whole], ["similarity", !whole]]) $(id).closest("label").hidden = !wanted || $(id).options.length < 2;
+  for (const [id, wanted] of [["model", true], ["tables", !whole && currentModel().engine === "ocr"], ["formula", !whole && uses("formula")], ["layout", !whole], ["descriptor", describe || beside], ["decider", describe && !whole], ["similarity", !whole]]) $(id).closest("label").hidden = !wanted || $(id).options.length < 2;
   $("custom-sheet").hidden = whole || $("sheet").value !== "custom";
   drawStart(); drawDownloads(); drawEditBar();
 }
@@ -259,11 +263,11 @@ function dpiOptions(doc = S.doc) {
   $("dpi").value = list.includes(S.dpi) ? S.dpi : list.at(-1);
 }
 /** The model to read with is the choice of the user: it outlives a reload. Each mode has its own. */
-const reading = () => ({model: $("model").value, formula: $("formula").value, descriptions: $("descriptions").checked, ...Object.fromEntries(Object.keys(HELPERS).map((id) => [id, $(id).value])), mode: S.mode});
+const reading = () => ({model: $("model").value, tables: $("tables").value, formula: $("formula").value, descriptions: $("descriptions").checked, ...Object.fromEntries(Object.keys(HELPERS).map((id) => [id, $(id).value])), mode: S.mode});
 const readingKey = () => contentOnly() ? "reading:content" : "reading";
 const savedReading = () => JSON.parse(localStorage.getItem(readingKey()) || "{}");
 function setReading(chosen) {
-  for (const id of ["model", "formula", ...Object.keys(HELPERS)]) if ([...$(id).options].some((x) => x.value === chosen[id])) $(id).value = chosen[id];
+  for (const id of ["model", "tables", "formula", ...Object.keys(HELPERS)]) if ([...$(id).options].some((x) => x.value === chosen[id])) $(id).value = chosen[id];
   if (chosen.descriptions != null) $("descriptions").checked = chosen.descriptions;
 }
 /** Puts back the settings used for the document: those of its pages and, with `result`, those of the result on screen. */
@@ -478,7 +482,7 @@ function watch() {
   }), 1500);
 }
 /** A result with the present boxes, made by the chosen model: nothing has to be read again, unless its server refused some boxes. One at work cannot change how it checks the words. */
-const upToDate = () => (S.doc?.runs || []).findLast((r) => r.options.mode !== "content" && r.boxes === S.layout?.boxes && r.model === $("model").value && (currentModel().engine !== "structure" || [undefined, $("formula").value].includes(r.options.formula)) && (active(r) ? r.options.similarity === $("similarity").value : r.composed && !r.warnings.some((w) => w.key === "model_failed")));
+const upToDate = () => (S.doc?.runs || []).findLast((r) => r.options.mode !== "content" && r.boxes === S.layout?.boxes && r.model === $("model").value && (currentModel().engine !== "ocr" || (r.options.tables || "") === $("tables").value) && (!uses("formula") || [undefined, $("formula").value].includes(r.options.formula)) && (active(r) ? r.options.similarity === $("similarity").value : r.composed && !r.warnings.some((w) => w.key === "model_failed")));
 /** Confirms the boxes: reads them with the chosen model, or goes back to the result if it is still valid. */
 const confirmBoxes = guard(async () => {
   $("confirm").disabled = true;
@@ -1048,7 +1052,7 @@ function corrected(n) {
 }
 const show = (n) => { if (!visiblePart(mainPane(), n)) toPage(n); else usePage(n); };
 editor.setupEditor({changed: corrected, reshaped: drawThumb, show, select, failed: fail});
-setupComparison({guard, pullRow, lacking: (m) => parts(m, S.run?.options.formula).filter((x, i) => !x.ready && (!i || x.up)), // its silent server is named once
+setupComparison({guard, pullRow, lacking: (m) => parts(m, S.run?.options).map(([, x]) => x).filter((x, i) => !x.ready && (!i || x.up)), // its silent server is named once
   use: useResult, watch, progress, differences: (map) => { S.differences = map; drawMinimap(); }});
 S.mode = localStorage.getItem("mode") === "content" ? "content" : "faithful";
 placePanel();
