@@ -28,6 +28,8 @@ const DESCRIBING = ["descriptions_failed", "descriptions_skipped", "extras_cance
 function notices() {
   const list = [], add = (text, error = false, action = null) => list.push({text, error, action});
   if (S.error) add(S.error, true);
+  for (const m of S.conf ? once(everyModel().filter((x) => !x.ready && x.pull?.state === "error")) : []) add(failure(m), true, [t("retry"), guard(() => fetchModels([m]))]);
+  for (const name of arrived) add(success(name));
   if (S.conf && !S.conf.dmr) add(t("dmr_missing", {url: S.conf.dmr_url}));
   for (const p of S.conf?.problems || []) add(message(p));
   const layout = S.layout;
@@ -63,6 +65,7 @@ const placePanel = () => {
 
 /* ---- Settings and models ---- */
 async function loadConf() {
+  const coming = S.conf ? everyModel().filter(loading) : [];
   S.conf = await getJSON("/api/config");
   if (!$("layout").options.length) {
     await loadLocale(S.conf.locale);
@@ -78,13 +81,22 @@ async function loadConf() {
   modelOptions();
   for (const id of Object.keys(HELPERS)) {
     const chosen = $(id).value, list = helpers(id);
-    $(id).replaceChildren(...list.map((m) => modelOption(m.value, m)));
+    fill($(id), list.map((m) => modelOption(m.value, m)));
     $(id).value = chosen || list[0].value;
   }
   if (first) setReading(savedReading());
-  settings();
+  for (const m of coming) if (everyModel().some((x) => same(x, m) && x.ready)) arrived.add(m.name);
+  if (S.error && S.error === waiting?.text && !everyModel().some((m) => same(m, waiting.model) && loading(m))) S.error = "";
+  settings(); drawDownloads();
   if (S.step === "compare") drawComparison();
-  if (everyModel().some((m) => m.pull?.state === "running")) setTimeout(guard(loadConf), 2000);
+  clearTimeout(refresh);
+  if (everyModel().some(loading)) refresh = setTimeout(guard(loadConf, true), 2000);
+}
+let refresh = 0;
+/** Fills a list only when something changes: it would close if it were open. */
+function fill(select, items) {
+  const wanted = el("select", {}, ...items);
+  if (wanted.innerHTML !== select.innerHTML) select.replaceChildren(...wanted.childNodes);
 }
 /** The models that help the one that reads: setting -> their list. */
 const HELPERS = {descriptor: "descriptors", decider: "deciders", similarity: "similarities"};
@@ -96,7 +108,7 @@ const modelOption = (value, m) => el("option", {value}, m.ready ? m.name : t(m.p
 /** The models that can do what is wanted: not all of them can read a whole page. */
 function modelOptions() {
   const chosen = $("model").value, models = S.conf.models.filter((m) => !contentOnly() || m.page);
-  $("model").replaceChildren(...[...new Set(models.map((m) => m.kind))].map((kind) => el("optgroup", {label: t(`models_${kind}`)}, ...models.filter((m) => m.kind === kind).map((m) => modelOption(m.id, m)))));
+  fill($("model"), [...new Set(models.map((m) => m.kind))].map((kind) => el("optgroup", {label: t(`models_${kind}`)}, ...models.filter((m) => m.kind === kind).map((m) => modelOption(m.id, m)))));
   $("model").value = models.some((m) => m.id === chosen) ? chosen : models[0].id;
 }
 function pullRow(m) {
@@ -109,6 +121,51 @@ function pullRow(m) {
   return m.pull?.state === "error" ? [` ${t("download_failed", {detail: m.pull.error})}`, button] : [button];
 }
 const modelReady = () => currentModel().ready;
+
+/* ---- Downloads: they start by themselves for the models in use, and are always on screen ---- */
+const loading = (m) => !m.ready && m.pull?.state === "running" && !m.pull.stopped;
+const same = (a, b) => a.ref === b.ref && a.server === b.server; // a model with two jobs is in two lists
+const once = (models) => models.filter((m, i) => models.findIndex((x) => same(x, m)) === i);
+const arrived = new Set(); // names of the models downloaded while the page is open
+const success = (name) => t("download_done", {model: name});
+const failure = (m) => t("download_failed_of", {model: m.name, detail: m.pull.error});
+/** The models used with the settings on screen or, given the setting that has just changed, only its own. */
+function inUse(changed) {
+  const describe = $("descriptions").checked, whole = contentOnly(), used = {model: true, descriptor: describe, decider: describe && !whole, similarity: !whole};
+  const ids = changed === "descriptions" ? ["descriptor", "decider"] : changed ? [changed] : Object.keys(used);
+  return ids.filter((id) => used[id]).map((id) => id === "model" ? currentModel() : helper(id));
+}
+/** Downloads the models that are missing, where their server can do it. */
+async function fetchModels(models) {
+  const absent = once(models.filter((m) => !m.ready && m.pulls && !loading(m)));
+  for (const m of absent) {
+    for (const text of [success(m.name), m.pull && failure(m)]) S.dismissed.delete(text); // the new outcome is to be seen
+    arrived.delete(m.name);
+    await postJSON(`/api/${m.list}/${m.id}/pull`);
+  }
+  if (absent.length) await loadConf();
+}
+function drawDownloads() {
+  $("downloads").replaceChildren(...once(everyModel().filter(loading)).map((m) => {
+    const name = m.size_gb ? t("download_of_size", {model: m.name, size: num(m.size_gb, 2)}) : t("download_of", {model: m.name});
+    return el("div", {className: "progress"}, el("span", {}, name), el("progress", {max: 100, value: m.pull.percent, ariaLabel: name}), el("b", {}, `${m.pull.percent}%`),
+      el("button", {className: "flat", title: t("download_stop"), onclick: guard(async () => { await request(`/api/${m.list}/${m.id}/pull`, {method: "DELETE"}); await loadConf(); })}, t("cancel")));
+  }));
+}
+let waiting = null; // {model, text}: download that stops what the user asked for
+function wait(model) {
+  waiting = {model, text: t("model_downloading", {model: model.name})};
+  throw new Error(waiting.text);
+}
+/** Goes on only with the chosen model: if it is missing its download starts, or the panel tells what to do. */
+async function needModel() {
+  if (modelReady()) return;
+  await loadConf(); // it may have arrived since the last look
+  if (modelReady()) return;
+  if (!currentModel().pulls) missing(t("model_not_ready"));
+  await fetchModels([currentModel()]);
+  if (!modelReady()) wait(currentModel());
+}
 const sheetName = (sheet = "") => sheet in S.conf.sheets ? t(`sheets.${sheet}`) : t("sheet_mm", {width: sheet.split("x")[0], height: sheet.split("x")[1]});
 const sheetValue = () => $("sheet").value === "custom" ? `${$("sheet-width").value}x${$("sheet-height").value}` : $("sheet").value;
 /** With a result on screen the settings of the descriptions act on it at once. */
@@ -191,7 +248,7 @@ function mainRun(doc, mode = S.mode) {
 async function openDoc(doc) {
   editor.forget(); forgetComparison(); forgetPlace();
   Object.assign(S, {doc, layout: null, run: null, page: 1, selected: null, detail: false, markdown: [], step: "document", differences: null});
-  S.dismissed.clear(); S.picked.clear();
+  S.dismissed.clear(); S.picked.clear(); arrived.clear();
   dpiOptions();
   if (doc) {
     localStorage.setItem("document", doc.id);
@@ -247,7 +304,7 @@ const detectAgain = guard(async () => {
 });
 /** Reads the whole pages. Those already read by the same model are not read again. */
 async function readWhole() {
-  if (!modelReady()) throw new Error(t("model_not_ready"));
+  await needModel();
   if (S.layout.status !== "done" && !active(S.layout)) { // stopped before its end
     Object.assign(S.layout, await detect(S.doc));
     pollLayout();
@@ -277,7 +334,7 @@ const setMode = guard(async (mode) => {
   forgetComparison();
   Object.assign(S, {run: null, markdown: [], differences: null});
   if (main) { await openRun(main.id); go("result"); }
-  else if (contentOnly()) { S.step = "document"; draw(); if (modelReady()) await readWhole(); }
+  else if (contentOnly()) { S.step = "document"; draw(); await readWhole(); }
   else go("boxes");
 });
 /** Finds the boxes of the current page again, turned or uncut. */
@@ -326,9 +383,10 @@ function need(id) {
   const m = helper(id);
   if (m.ready) return;
   toDownload = {id, value: m.value};
+  if (m.pulls) { guard(() => fetchModels([m]), true)(); wait(m); }
   missing(t(`${id}_missing`, {model: m.name}));
 }
-/** Stops for a model that is not there, and opens the panel with the button to download it. */
+/** Stops for a model that is not there, and opens the panel, which tells why. */
 function missing(why) {
   setPanel(true);
   setTimeout(() => $("model-status").scrollIntoView({block: "nearest"}));
@@ -385,11 +443,8 @@ const confirmBoxes = guard(async () => {
     S.layout.boxes = (await getJSON(layoutURL())).boxes;
     if (!S.layout.pages.some((p) => p.blocks.length)) throw new Error(t("no_boxes"));
     let run = upToDate();
-    if (!run && !modelReady()) { // it may have arrived since the last look
-      await loadConf();
-      $("confirm").disabled = true;
-      if (!modelReady()) missing(t("model_not_ready"));
-    }
+    if (!run) await needModel();
+    $("confirm").disabled = true;
     const {descriptions, descriptor, decider, similarity} = reading();
     const change = async (send) => { try { Object.assign(run, await send()); S.run = null; } catch (e) { fail(e); } };
     if (run && run.options.similarity !== similarity) await change(() => postJSON(`/api/runs/${run.id}/verify`, {hidden: run.hidden || [], similarity}));
@@ -403,7 +458,7 @@ const confirmBoxes = guard(async () => {
     }
     localStorage.setItem(`result:${S.doc.id}`, run.id);
     if (S.run?.id !== run.id) { forgetComparison(); S.differences = null; await openRun(run.id); }
-  } finally { $("confirm").disabled = false; }
+  } finally { drawEditBar(); }
   if (!DOCKED.matches) showPanel(false);
   go("result"); watch();
 });
@@ -411,7 +466,7 @@ const confirmBoxes = guard(async () => {
 const scan = guard(async (files) => {
   if (!files.length || S.uploading) return;
   if (files.length > 1) throw new Error(t("one_file"));
-  if (contentOnly() && !modelReady()) throw new Error(t("model_not_ready"));
+  if (contentOnly()) await needModel();
   if (!contentOnly() && $("sheet").value === "custom" && !["sheet-width", "sheet-height"].every((id) => $(id).reportValidity())) return;
   const kept = Object.fromEntries(LAYOUT_SETTINGS.map((id) => [id, $(id).value])), {dpi} = S, chosen = reading();
   if (S.doc && !await newScan()) return;
@@ -419,6 +474,7 @@ const scan = guard(async (files) => {
   setReading(chosen);
   let doc = null;
   S.uploading = files[0].name; settings(); // from here on the settings cannot change
+  guard(() => fetchModels(inUse()), true)(); // they arrive while the boxes are searched
   try {
     const body = new FormData();
     body.append("file", files[0]); body.append("sheet", sheetValue());
@@ -538,11 +594,11 @@ function drawEditBar() {
   $("whole").hidden = !p || !p.cut && !p.whole;
   $("whole").lastElementChild.textContent = t(p?.whole ? "cut_page" : "whole_page");
   $("whole").title = t(p?.whole ? "cut_page_help" : "whole_page_help", {page: S.page});
-  $("edit-hint").textContent = S.drawing ? t("hint_draw") : t(busy ? "hint_wait" : "hint_edit");
-  const valid = ready && upToDate();
+  const valid = ready && upToDate(), model = currentModel(), coming = !valid && loading(model);
+  $("edit-hint").textContent = S.drawing ? t("hint_draw") : coming && !busy ? t("hint_download", {model: model.name}) : t(busy ? "hint_wait" : "hint_edit");
   $("confirm").textContent = t(valid ? "go_result" : "confirm");
-  $("confirm").disabled = !ready; // without its model a click tells what to do
-  $("confirm").title = !ready ? t("confirm_wait") : valid ? "" : t(modelReady() ? "confirm_help" : "model_not_ready", {model: currentModel().name});
+  $("confirm").disabled = !ready || coming; // without its model a click downloads it, or tells what to do
+  $("confirm").title = !ready ? t("confirm_wait") : valid ? "" : t(coming ? "confirm_download" : model.ready ? "confirm_help" : "model_not_ready", {model: model.name});
 }
 function draw() {
   const {step} = S, inResult = step === "result", total = S.doc?.pages || 1;
@@ -891,10 +947,16 @@ $("file").addEventListener("change", (e) => { scan([...e.target.files]).then(() 
 $("detect").addEventListener("click", detectAgain);
 $("new-scan").addEventListener("click", guard(newScan));
 $("sheet").addEventListener("change", settings);
+const changed = new Set(); // settings whose model is about to be downloaded
+let pause = 0; // a moment to change one's mind: going through a list with the keys chooses every entry
 for (const id of READING_SETTINGS) $(id).addEventListener("change", () => {
   toDownload = null;
   settings();
-  if (besideResult()) id === "similarity" ? checkWords() : describeAll(); else localStorage.setItem(readingKey(), JSON.stringify(reading()));
+  if (besideResult()) { id === "similarity" ? checkWords() : describeAll(); return; }
+  localStorage.setItem(readingKey(), JSON.stringify(reading()));
+  changed.add(id);
+  clearTimeout(pause);
+  pause = setTimeout(guard(async () => { const models = [...changed].flatMap((x) => inUse(x)); changed.clear(); await fetchModels(models); }, true), 1000);
 });
 $("mode").addEventListener("change", (e) => setMode(e.target.value));
 $("to-faithful").addEventListener("click", () => setMode("faithful"));

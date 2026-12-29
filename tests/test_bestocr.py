@@ -1525,6 +1525,8 @@ def server(monkeypatch):
                 return self.answer({"error": {"message": "resolves no file to download"}}, 400)
             if self.path == "/models":
                 seen.models[body["model"]] = "downloading"
+            if self.path == "/models/unload" and "downloading" in seen.models.values():
+                seen.stops = True
             if self.path.endswith("/chat/completions"):
                 return self.answer('data: {"choices": [{"delta": {"content": "testo"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
             self.answer({"answers": {"same": {"noul": 0.12345}}} if self.path == "/v1/systemone" else {"success": True})
@@ -1673,6 +1675,40 @@ def test_the_model_made_for_ocr_is_downloaded_from_the_interface(monkeypatch, cl
     assert "resolves no file" in ended()["pull"]["error"]["args"]["detail"]
     monkeypatch.setitem(config.SIMILARITIES, "minicpm-ocr-jev", {**config.SIMILARITIES["minicpm-ocr-jev"], "url": "http://127.0.0.1:9"})
     assert not shown()["ready"] and not shown()["up"] and client.post("/api/similarities/minicpm-ocr-jev/pull").status_code == 503
+
+
+def test_a_download_can_be_stopped(monkeypatch, client, server):
+    from contextlib import contextmanager
+    jev, dmr = config.SIMILARITIES["minicpm-ocr-jev"], next(iter(config.ocr_models("glm-ocr").values()))
+    address, pull = "/api/similarities/minicpm-ocr-jev/pull", lambda: servers.pulls.get((jev["url"], jev["model"]))
+
+    def until(test):
+        for _ in range(150):
+            if test():
+                return True
+            time.sleep(0.02)
+
+    assert client.delete(address).status_code == 200 and not server.asked  # nothing to stop
+    client.post(address)
+    assert until(lambda: pull()["percent"] == 38)
+    client.delete(address)
+    assert until(lambda: pull() is None) and ("/models/unload", {"model": jev["ref"]}) in server.asked and not servers.ready(jev)  # no error to show
+
+    @contextmanager
+    def stream(*_, **__):  # Docker Model Runner goes on as long as someone listens
+        def lines():
+            for i in range(1000):
+                time.sleep(0.01)
+                yield json.dumps({"type": "progress", "total": 1000, "layer": {"id": "a", "current": i}})
+            raise AssertionError("not stopped")
+        yield types.SimpleNamespace(status_code=200, iter_lines=lines)
+
+    monkeypatch.setattr(servers, "stream", stream)
+    monkeypatch.setattr(servers, "look", lambda url: servers.Server("dmr", {}))
+    servers.pull(dmr)
+    assert until(lambda: servers.pulls[dmr["url"], dmr["model"]]["percent"] > 0)
+    servers.stop(dmr)
+    assert until(lambda: not servers.pulls)
 
 
 def test_models_that_look_for_captions_and_check_the_words():

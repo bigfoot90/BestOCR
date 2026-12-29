@@ -133,12 +133,25 @@ def conf():
             "languages": list(config.LANGUAGES), "default_dpi": config.DPI, "sheets": config.SHEETS}
 
 
+Group = Literal["models", "descriptors", "deciders", "similarities"]
+
+
+def _listed(group, mid):
+    """A model of one of the lists of /api/config: the same one may be on different servers in two of them."""
+    return next((m for m in config.lists()[group].values() if m["id"] == mid and m.get("model")), None) or fail(404, "model_not_found")
+
+
 @app.post("/api/{group}/{mid}/pull")
-def pull(group: Literal["models", "descriptors", "deciders", "similarities"], mid: str):
-    """Downloads a model of one of the lists of /api/config: the same one may be on different servers in two of them."""
-    spec = next((m for m in config.lists()[group].values() if m["id"] == mid and m.get("model")), None) or fail(404, "model_not_found")
+def pull(group: Group, mid: str):
+    spec = _listed(group, mid)
     with usable():
         return servers.pull(spec)
+
+
+@app.delete("/api/{group}/{mid}/pull")
+def stop_pull(group: Group, mid: str):
+    servers.stop(_listed(group, mid))
+    return {"ok": True}
 
 
 @app.post("/api/documents")

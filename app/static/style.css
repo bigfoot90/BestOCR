@@ -24,6 +24,7 @@ button svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke
 .brand{font-size:1.1em;margin-right:8px}.end{display:flex;align-items:center;gap:8px;margin-left:auto;min-width:0}#confirm{min-width:0;overflow:hidden;text-overflow:ellipsis}.fidelity{gap:8px;flex:none}.fidelity b{font-size:1.25em;font-variant-numeric:tabular-nums}.fidelity.old b{color:var(--muted);text-decoration:line-through}.logo{width:26px;height:26px;flex:none}.topbar{min-height:calc(var(--control) + var(--pad)*1.5 + 1px)}
 .progress{display:flex;align-items:center;gap:10px;padding:0 var(--pad);background:var(--surface);border-bottom:1px solid var(--line);min-height:var(--control)}
 .progress progress{flex:1;min-width:60px;accent-color:var(--accent)}.progress b{min-width:3.2em;text-align:right;font-variant-numeric:tabular-nums}.progress span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+#downloads .progress span{flex:0 0 min(45%,22em)}
 #notices{max-height:28vh;overflow:auto;flex:none}
 .notice{display:flex;align-items:flex-start;gap:8px;padding:5px var(--pad);background:var(--surface);border-bottom:1px solid var(--line);border-left:4px solid var(--warning);overflow-wrap:anywhere}
 .notice.error{border-left-color:var(--error);color:var(--error)}.notice span{flex:1;min-width:0}.notice .act{height:24px;flex:none}.notice button:not(.act){height:22px;width:22px;padding:0;border:0;background:none}

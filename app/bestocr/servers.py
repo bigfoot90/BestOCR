@@ -182,9 +182,29 @@ def pull(spec):
         except Exception as e:  # otherwise it would look as if it were still going on
             log.exception("Download of %s failed", spec["model"])
             state.update(state="error", error=msg("unexpected", detail=str(e) or type(e).__name__))
+        if state.get("stopped"):
+            pulls.pop(key, None)
 
     threading.Thread(target=work, daemon=True).start()
     return state
+
+
+def stop(spec):
+    """Stops the download of a model. llama.cpp keeps what has arrived and goes on from there the next time, DMR starts again."""
+    state = pulls.get((spec["url"], spec["model"]), {})
+    if state.get("state") != "running":
+        return
+    state["stopped"] = True  # DMR stops when nobody listens any more
+    if (seen := look(spec["url"])) and seen.kind == "router":
+        try:
+            call("POST", spec["url"], "/models/unload", 60, json={"model": _on_hugging_face(spec)})
+        except ModelError:
+            pass  # it has just ended
+
+
+def _on_hugging_face(spec):
+    """Name of a model for llama.cpp, which knows Hugging Face only."""
+    return re.sub(r"^(hf\.co|huggingface\.co)/", "", spec.get("hf") or spec["model"])
 
 
 def _pull_dmr(spec, state):
@@ -195,6 +215,8 @@ def _pull_dmr(spec, state):
                 r.read()
                 raise refused(url, r)
             for line in r.iter_lines():
+                if state.get("stopped"):
+                    break
                 try:
                     last = json.loads(line.replace("&#34;", '"'))
                 except ValueError:
@@ -211,7 +233,7 @@ def _pull_dmr(spec, state):
 
 
 def _pull_router(spec, state):
-    url, ref = spec["url"], re.sub(r"^(hf\.co|huggingface\.co)/", "", spec.get("hf") or spec["model"])  # it knows Hugging Face only
+    url, ref = spec["url"], _on_hugging_face(spec)
     try:
         # It listens before asking, so that not even the shortest download can end unseen.
         with stream("GET", url, "/models/sse", 120) as r:
