@@ -98,6 +98,16 @@ The app recognises the kind of server by itself:
 
 ![Models on three servers. One does not answer, and the notice is about an entry that cannot be used](images/servers.png)
 
+## The container llama-cpu
+
+It is only in this branch. An old graphics card can lack what llama.cpp asks for: the Vulkan driver of an Intel one of the Haswell years has no 16-bit storage. Docker Model Runner uses the card if there is one, so every vision model stops there with `Unsupported device`. Here they all run on the processor instead, in the container `llama-cpu`: where the rest of the documentation says Docker Model Runner, or DMR, read `llama-cpu`.
+
+- **Addresses**: `http://llama-cpu:8003@` is in front of each vision model in `.env.example`, and `compose.yaml` has the same lists for those who have no `.env`. A model written without an address still goes to Docker Model Runner: the app never moves it by itself.
+- **Download**: from the interface, and the files come from Hugging Face. `docker model pull` is of no use here, because it fills the store of Docker Model Runner.
+- **Memory**: one model at a time, about 3 GB for Qwen3-VL 2B while it works. It leaves the memory after 60 seconds without requests. With `--models-max 2` in the command of the container two stay loaded together.
+- **Context**: 8192 tokens for every model, enough for one box or one page at a time.
+- **Processor only**: `--device none`, in the command of the container, keeps the models away from the card. The image is the one of `jev`.
+
 ## Model context in DMR
 
 DMR gives each model a context of 4096 tokens, too few for tables and dense pages. The app sets the right value by itself, right before each run, with a call to `POST /engines/_configure`:

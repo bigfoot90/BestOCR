@@ -11,6 +11,8 @@ The interface is in Italian for now. All its texts are in one file, so [translat
 - **Six models that read**, to compare on the same document, and ten that find the boxes. Pictures, stamps and signatures get a description, if you want it.
 - **Everything runs on your computer**, unless you choose a server elsewhere.
 
+> **This branch** is for a computer whose graphics card llama.cpp refuses, such as an Intel one of the Haswell years. The vision models run on the processor, in the container [`llama-cpu`](docs/configuration.md#the-container-llama-cpu), and Docker Model Runner is not needed. Everything else is the same as in `main`.
+
 ## Getting started
 
 You need Docker Engine with the Compose plugin and the Model Runner plugin, and about 20 GB of free disk space. From the project folder:
