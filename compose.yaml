@@ -11,11 +11,11 @@ services:
     environment:
       THREADS: ${THREADS:-4}
       LAYOUT_MODELS: ${LAYOUT_MODELS:-}
-      OCR_MODELS: ${OCR_MODELS:-}
+      OCR_MODELS: ${OCR_MODELS:-pp-ocrv6,http://llama-cpu:8003@paddleocr-vl,http://structure:8001@pp-structurev3,http://llama-cpu:8003@xiaomi-ocr-0,http://llama-cpu:8003@glm-ocr,http://llama-cpu:8003@minicpm-ocr}
       FORMULA_MODELS: ${FORMULA_MODELS:-}
-      DESCRIPTION_MODELS: ${DESCRIPTION_MODELS:-}
-      DECISION_MODELS: ${DECISION_MODELS:-}
-      SIMILARITY_MODELS: ${SIMILARITY_MODELS:-}
+      DESCRIPTION_MODELS: ${DESCRIPTION_MODELS:-http://llama-cpu:8003@qwen3-vl-2b,http://llama-cpu:8003@qwen3-vl-4b}
+      DECISION_MODELS: ${DECISION_MODELS:-position,http://llama-cpu:8003@jev-vision,http://llama-cpu:8003@qwen3-vl-2b}
+      SIMILARITY_MODELS: ${SIMILARITY_MODELS:-image,pp-ocrv6,http://jev:8002@minicpm-ocr-jev,http://llama-cpu:8003@jev-vision}
     extra_hosts:
       # With Docker Engine on Linux, DMR listens on port 12434 of the host.
       - "model-runner.docker.internal:host-gateway"
@@ -49,7 +49,26 @@ services:
     volumes:
       - jev:/cache
 
+  # The vision models, for a graphics card that llama.cpp refuses, such as an Intel one of the Haswell years: its Vulkan driver has no 16-bit
+  # storage, and Docker Model Runner would stop with "Unsupported device". The image is the one of "jev", which can use a card through
+  # Vulkan too: "--device none" keeps to the processor. It starts empty: a model is downloaded when you ask for it, loaded by the first
+  # question, one at a time, and leaves the memory when it is not used.
+  llama-cpu:
+    image: docker/model-runner:v1.2.11
+    restart: unless-stopped
+    user: root
+    entrypoint: ["/app/llama-server"]
+    command: ["--device", "none", "--models-max", "1", "--sleep-idle-seconds", "60", "--cache-ram", "0", "--ctx-size", "8192", "--parallel", "1", "--threads", "${THREADS:-4}", "--host", "0.0.0.0", "--port", "8003"]
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8003/health"]
+    environment:
+      LLAMA_CACHE: /cache
+      HF_HOME: /cache
+    volumes:
+      - llama-cpu:/cache
+
 volumes:
   data:
   paddlex:
+  llama-cpu:
   jev:
