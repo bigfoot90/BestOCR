@@ -209,6 +209,11 @@ def read_areas(blocks, lines):
     return {b["id"]: b["bbox"] if b["type"] in DESCRIBED else text_area(b, own, 0) for b in own}
 
 
+def unread(b):
+    """A text that its model did not read. An empty box has nothing to show."""
+    return b["type"] not in DESCRIBED and b["status"] == "failed" and not b["text"] and not any(n["key"] == "blank_box" for n in b.get("notes") or [])
+
+
 def visual_rows(lines):
     return [[i for i in g["items"]] for g in _groups(lines, 1, 3, statistics.median(
         l["bbox"][3] - l["bbox"][1] for l in lines) * 0.5)] if lines else []

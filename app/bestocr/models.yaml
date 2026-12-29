@@ -4,6 +4,8 @@
 # kind       vision or pipeline: only the group in the interface
 # engine     chat      -> any server with the chat of OpenAI, such as Docker Model Runner (DMR); the app crops the regions
 #            structure -> separate Python service with PaddlePaddle (whole page)
+#            ocr       -> PP-OCRv6 inside the app, the classic OCR: its lines are already there, because they are used to find the boxes. Only
+#                         texts: tables and formulas stay pictures
 # ref        model reference to pull
 # hf         the same model on Hugging Face, for the servers that cannot pull from Docker Hub
 # url        server that runs it when the variable does not tell one. Without it: DMR
@@ -83,6 +85,10 @@ models:
       table: "Table Recognition:"
       formula: "Formula Recognition:"
       stamp: "Seal Recognition:"
+  - id: pp-ocrv6
+    name: PP-OCRv6
+    kind: pipeline
+    engine: ocr
 
 # Settings of a model of OCR_MODELS that matches none of the above. The requests are generic, because its official ones are not known.
 unlisted:

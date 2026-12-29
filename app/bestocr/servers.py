@@ -143,6 +143,8 @@ def ready(spec):
 
 def require(spec):
     """Raises the error to show if a model cannot be used now."""
+    if not spec.get("model"):  # it runs inside the app
+        return
     if (seen := look(spec["url"])) is None:
         raise Unreachable("server_silent", server=config.shown(spec["url"]))
     if find(spec, seen) is None:

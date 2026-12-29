@@ -28,6 +28,7 @@ _cancel = set()
 _save_lock = threading.Lock()
 _choice_lock = threading.RLock()  # the user can change what is described while the queue is at work
 
+GIVE_UP = 3  # boxes refused one after the other, from the first one, before saying that a model cannot run
 DESCRIBE = (
     "Write the caption of an element of a scanned document, in Italian. {context}\n"
     "Write {length}. Start directly with the subject: never write \"L'immagine mostra\", \"Il grafico mostra\" or similar. "
@@ -419,6 +420,11 @@ def _process(run):
         if spec["engine"] == "structure":
             tick(msg("phase_structure", page=i + 1, pages=n), 100 * i / n)
             _structure(spec["url"], images[i], todo, opt["language"], formula, blocks)
+        elif spec["engine"] == "ocr":
+            spent = page.get("lines_s", 0)  # its work was done while looking for the boxes
+            T["ocr"], t_start = T["ocr"] + spent, t_start - spent
+            for b in todo:
+                _join_lines(b)
         else:
             remember(blocks)
             for j, b in enumerate(todo):
@@ -426,8 +432,10 @@ def _process(run):
                 asked += _prompt(spec, b) is not None
                 if why := _recognize(spec, img, b, stop, blocks):
                     refused.append(why)
-                    # Said at the first one: the classic OCR reads in an instant, and it would look as if the model were fast.
-                    run["warnings"] = [w for w in run["warnings"] if w["key"] != "model_failed"] + [msg("model_failed", model=spec["name"], count=len(refused), total=asked, detail=refused[0])]
+                    run["warnings"] = [w for w in run["warnings"] if w["key"] != "model_failed"]
+                    if len(refused) == asked == GIVE_UP:  # it cannot run: a document made of pictures is no use
+                        raise servers.ModelError("model_refuses", model=spec["name"], detail=why)
+                    run["warnings"] += [msg("model_failed", model=spec["name"], count=len(refused), total=asked, detail=refused[0])]
                 remember([b])
         remember(blocks)
         for b in blocks:
@@ -670,7 +678,17 @@ def _structure(url, path, blocks, language, formula, page=()):
             b["text"] = textfmt.reflow(content)
             if not b["text"] and b["type"] != "stamp":
                 b.update(status="failed", notes=[msg("no_text")])
-                _fallback(b)
+
+
+def _join_lines(b):
+    """Reads a box with the classic OCR: its lines are those that found the boxes. Tables and formulas, which it does not know, stay pictures."""
+    b["status"] = "ok"
+    if b["type"] in config.DESCRIBED:
+        return
+    rows = [sorted(r, key=lambda l: l["bbox"][0]) for r in recon.visual_rows(b.get("lines") or [])]
+    b["text"] = textfmt.reflow("\n".join(" ".join(l["text"] for l in r) for r in rows))
+    if not b["text"]:
+        b.update(status="failed", notes=[msg("no_text")])
 
 
 def _task(b):
@@ -683,7 +701,7 @@ def _prompt(spec, b):
 
 
 def _recognize(spec, img, b, stop, blocks=()):
-    """Reads a box with the model. If its server refuses, the classic OCR takes its place and the reason is returned."""
+    """Reads a box with the model. If its server refuses, the reason is returned."""
     if (prompt := _prompt(spec, b)) is None:
         b["status"] = "ok"  # the original crop is kept
         return
@@ -693,7 +711,6 @@ def _recognize(spec, img, b, stop, blocks=()):
                      4096 if key == "table" else 2048, stop, loops=None if key == "table" else llm.looping)
     except servers.ModelError as e:
         b.update(status="failed", notes=[e.message])
-        _fallback(b)
         if isinstance(e, servers.Unreachable):
             raise
         return e.message
@@ -711,7 +728,6 @@ def _recognize(spec, img, b, stop, blocks=()):
         b["text"] = re.sub(r"^#{1,6}\s+", "", t, flags=re.M)
     if not b["text"] and not b.get("table") and b["status"] == "ok":
         b.update(status="failed", notes=[msg("no_text")])
-        _fallback(b)
 
 
 def _set_formula(b, answer, cut=False):
@@ -721,14 +737,6 @@ def _set_formula(b, answer, cut=False):
         b["text"] = text
     else:
         b.update(text="", status="failed", notes=[msg("formula_not_read")])
-
-
-def _fallback(b):
-    """If the model fails on a text, the classic OCR is used and declared."""
-    if b.get("lines") and b["type"] not in config.DESCRIBED:
-        b["text"] = textfmt.reflow("\n".join(l["text"] for l in sorted(b["lines"], key=lambda l: l["bbox"][1])))
-        b["status"] = "fallback"
-        b["notes"] = [*b.get("notes", []), msg("classic_ocr")]
 
 
 def _finish_page(img, page):
@@ -1187,7 +1195,6 @@ def metrics(run, T, total):
         "tokens": tok or None, "tok_s": round(tok / gen, 1) if gen else None,
         "blocks": len(blocks), "by_type": count,
         "failed": sum(b["status"] == "failed" for b in blocks),
-        "fallback": sum(b["status"] == "fallback" for b in blocks),
         "reused": sum(bool(b.get("reused")) for b in blocks) or None,
         "noted": sum(bool(b.get("notes")) for b in blocks),
         "words": len(textfmt.words(text)), "chars": len(text),

@@ -176,7 +176,7 @@ def test_api(client):
     assert client.delete(f"/api/documents/{d['id']}", headers={"origin": "http://hostile.example"}).status_code == 403
     assert client.delete(f"/api/documents/{d['id']}").status_code == 200
     assert not engine.doc_dir(d["id"]).exists()
-    assert len(client.get("/api/config").json()["models"]) == 5
+    assert len(client.get("/api/config").json()["models"]) == 6
 
 
 def test_restart_marks_interrupted_runs(client):
@@ -1161,16 +1161,65 @@ def test_pictures_of_whole_pages_can_be_pointed_at(result):
     assert result.client.get(f"/api/runs/{r.id}/crops/p1b2.png").headers["content-type"] == "image/png"
 
 
-def test_a_model_that_does_not_read_is_declared(monkeypatch, scanned):
+def _texts_at(client, doc, url, places):
+    """The page of `scanned` with these texts in place of its own."""
+    client.put(f"{url}/pages/1", json={"blocks": [{"id": f"n{i}", "bbox": b, "type": "text"} for i, b in enumerate(places)]})
+
+
+def test_a_text_that_the_model_does_not_read_stays_a_picture(monkeypatch, scanned):
     client, doc, *_ = scanned
     broken = servers.ModelError("server_status", server="http://gpu", status=500, detail="Unsupported device")
     monkeypatch.setattr(llm, "chat", lambda *a, **k: (_ for _ in ()).throw(broken))
     r = _read(client, doc, descriptions=False)
     shown = client.get(f"/api/runs/{r['id']}").json()
-    assert [b["status"] for b in shown["pages"][0]["blocks"] if b["type"] == "text"] == ["fallback"]  # the classic OCR reads in its place, in an instant
+    b = shown["pages"][0]["blocks"][2]
+    assert (b["status"], b["text"], b["notes"]) == ("failed", "", [broken.message])  # no other OCR reads in its place
     assert shown["warnings"] == [{"key": "model_failed", "args": {"model": "GLM-OCR", "count": 1, "total": 1, "detail": broken.message}}]
+    assert f"crops/{b['id']}.png" in client.get(f"/api/runs/{r['id']}/pages/1.html").text
+    assert f"images/{b['id']}.png" in zipfile.ZipFile(io.BytesIO(client.get(f"/api/runs/{r['id']}/download/markdown").content)).namelist()
+    assert (b["id"], 0) in [(m["block"], m["found"]) for m in shown["pages"][0]["compare"]["missing"]]  # as a text it is not there
     monkeypatch.setattr(llm, "chat", lambda *a, **k: {"text": "testo", "secs": 1, "tokens": 1, "gen_secs": 1, "truncated": False, "loop": False})
     assert not _read(client, doc, descriptions=False)["warnings"]
+
+
+@pytest.mark.parametrize("good, end", [(0, "error"), (1, "done")])
+def test_a_model_that_never_reads_stops_at_once(monkeypatch, scanned, good, end):
+    client, doc, url, _ = scanned
+    _texts_at(client, doc, url, [[100, 400 + 100 * i, 700, 460 + 100 * i] for i in range(5)])
+    broken, asked = servers.ModelError("server_status", server="http://gpu", status=500, detail="Unsupported device"), []
+
+    def chat(*a, **k):
+        asked.append(a)
+        if len(asked) > good:
+            raise broken
+        return {"text": "testo", "secs": 1, "tokens": 1, "gen_secs": 1, "truncated": False, "loop": False}
+
+    monkeypatch.setattr(llm, "chat", chat)
+    monkeypatch.setattr(imaging, "blank", lambda *a: False)
+    r = _read(client, doc, descriptions=False)
+    assert r["status"] == end and len(asked) == (3 if end == "error" else 5)
+    if end == "error":
+        assert r["error"] == {"key": "model_refuses", "args": {"model": "GLM-OCR", "detail": broken.message}} and not r["composed"] and not r["warnings"]
+
+
+def test_the_classic_ocr_is_a_model_like_the_others(monkeypatch, scanned):
+    client, doc, url, asked = scanned
+    page = boxes.LAYOUTS[doc]["pages"][0]
+    pieces = [("letto", [155, 819, 200, 843]), ("Testo", [110, 820, 150, 844])]  # one line, not in order
+    monkeypatch.setitem(page, "lines", [{"text": t, "bbox": b, "score": 0.99} for t, b in pieces])
+    monkeypatch.setitem(page, "lines_s", 7.0)
+    kinds = ["table", "formula", "text"]
+    client.put(f"{url}/pages/1", json={"blocks": [{"id": b["id"], "bbox": b["bbox"], "type": k} for b, k in zip(page["blocks"], kinds)]})
+    listed = {m["id"]: m for m in client.get("/api/config").json()["models"]}["pp-ocrv6"]
+    assert listed["ready"] and listed["server"] is None and listed["kind"] == "pipeline"
+    r = _read(client, doc, model="pp-ocrv6", descriptions=False)
+    table, formula, text = r["pages"][0]["blocks"]
+    assert r["status"] == "done" and not r["warnings"] and not asked
+    assert text["text"] == "Testo letto"
+    assert r["metrics"]["ocr_page_s"] == 7 and r["metrics"]["total_s"] >= 7  # it did its work while the boxes were being found
+    assert [b["status"] for b in (table, formula, text)] == ["ok"] * 3 and not table["table"] and not formula["text"]
+    assert client.get(f"/api/runs/{r['id']}/pages/1.html").text.count("<img") == 2  # what it cannot read stays a picture
+    assert _read(client, doc, model="pp-ocrv6", descriptions=False)["metrics"]["reused"] == 3
 
 
 def test_models_that_read_the_formulas_of_structure(monkeypatch, scanned):
@@ -1219,7 +1268,7 @@ def test_structure_reads_the_confirmed_boxes(monkeypatch, tmp_path):
     engine._structure("http://structure:8001", tmp_path / "p.png", bl, "it", "UniMERNet")
     assert sent["language"] == "it" and sent["formula"] == "UniMERNet"
     assert [x["label"] for x in json.loads(sent["boxes"])] == ["doc_title", "table", "text"] and sent["url"].endswith("/read")
-    assert [b["status"] for b in bl] == ["ok", "ok", "ok", "fallback"] and bl[2]["table"][0][0]["text"] == "1" and bl[3]["text"] == "dal vecchio OCR"
+    assert [b["status"] for b in bl] == ["ok", "ok", "ok", "failed"] and bl[2]["table"][0][0]["text"] == "1" and not bl[3]["text"]
 
 
 # ---- Pages: sheet, orientation and trimming ----
@@ -1930,7 +1979,7 @@ def test_the_models_that_help_take_turns_in_the_memory(monkeypatch, captioned, j
     freed, first, second = [], *config.DECIDERS
     monkeypatch.setattr(servers, "_unload", lambda url, specs: url == config.DMR_URL and freed.append([s["model"] for s in specs]))
     r, reader = captioned.read(decider=first, similarity="pp-ocrv6"), config.MODELS["glm-ocr"]["ref"]
-    all_ = {m["ref"] for group in (config.MODELS, config.DESCRIPTORS, config.DECIDERS) for m in group.values() if m["url"] == config.DMR_URL}
+    all_ = {m["ref"] for group in (config.MODELS, config.DESCRIPTORS, config.DECIDERS) for m in group.values() if m.get("url") == config.DMR_URL}
     kept = lambda: [all_ - set(refs) for refs in freed]
     assert kept() == [{reader}, {reader, first}, {reader}]  # to read, to look for the captions, to describe: who describes has its own container
     freed.clear()

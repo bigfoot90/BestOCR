@@ -28,6 +28,8 @@ def strip(page):
     p = {**page, "blocks": copy.deepcopy(page["blocks"])}
     for b in p["blocks"]:
         b["description"] = ""
+        if recon.unread(b):  # its picture would look like the original, but the text is missing
+            b["status"] = "ok"
         if b["type"] in config.VISUAL:
             b["text"], b["table"] = "", None
     return p

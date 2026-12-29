@@ -37,10 +37,13 @@ function notices() {
   if (layout && !active(layout) && layout.status !== "done") add(t(contentOnly() ? "pages_incomplete" : "layout_incomplete"), false, [t("go_document"), () => go("document")]);
   for (const w of layout?.warnings || []) add(message(w));
   if (S.run && S.step !== "document" && S.step !== "boxes") {
-    if (S.run.error) add(message(S.run.error), true);
+    if (S.run.error) add(message(S.run.error), true, S.run.error.key === "model_refuses" ? [t("back_boxes"), () => go("boxes")] : null);
     if (outdated()) contentOnly() ? add(t("outdated_content"), false, [t("go_document"), () => go("document")]) : add(t("outdated"), false, [t("go_boxes"), () => go("boxes")]);
     const missing = !active(S.run) && S.run.undescribed;
-    for (const w of S.run.warnings) add(message(w), w.key === "model_failed", missing && DESCRIBING.includes(w.key) ? [t("describe_missing"), () => describeAll()] : null);
+    for (const w of S.run.warnings) {
+      const refused = w.key === "model_failed";
+      add(message(w), refused, refused ? [t("back_boxes"), () => go("boxes")] : missing && DESCRIBING.includes(w.key) ? [t("describe_missing"), () => describeAll()] : null);
+    }
   }
   $("notices").replaceChildren(...list.filter(({text}) => !S.dismissed.has(text)).map(({text, error, action}) =>
     el("div", {className: `notice${error ? " error" : ""}`}, el("span", {}, text), ...(action ? [el("button", {className: "act", onclick: action[1]}, action[0])] : []),
@@ -105,7 +108,7 @@ const everyModel = () => [...S.conf.models, ...["layout", "formula", ...Object.k
 const chosenOf = ({id, value}) => helpers(id).find((m) => m.value === value);
 const helper = (id) => chosenOf({id, value: $(id).value});
 let toDownload = null; // {id, value, text}: chosen beside a result but not there. The setting goes back, the button to download it stays
-const modelOption = (value, m) => el("option", {value}, m.ready ? m.name : t(m.pulls ? "to_download" : "not_available", {name: m.name}));
+const modelOption = (value, m) => el("option", {value}, m.ready ? m.list === "models" && m.engine === "ocr" ? t("text_only", {name: m.name}) : m.name : t(m.pulls ? "to_download" : "not_available", {name: m.name}));
 /** The models that can do what is wanted: not all of them can read a whole page. */
 function modelOptions() {
   const chosen = $("model").value, models = S.conf.models.filter((m) => !contentOnly() || m.page);
@@ -474,8 +477,8 @@ function watch() {
     watch();
   }), 1500);
 }
-/** A result with the present boxes, made by the chosen model: nothing has to be read again. One at work cannot change how it checks the words. */
-const upToDate = () => (S.doc?.runs || []).findLast((r) => r.options.mode !== "content" && r.boxes === S.layout?.boxes && r.model === $("model").value && (currentModel().engine !== "structure" || [undefined, $("formula").value].includes(r.options.formula)) && (active(r) ? r.options.similarity === $("similarity").value : r.composed));
+/** A result with the present boxes, made by the chosen model: nothing has to be read again, unless its server refused some boxes. One at work cannot change how it checks the words. */
+const upToDate = () => (S.doc?.runs || []).findLast((r) => r.options.mode !== "content" && r.boxes === S.layout?.boxes && r.model === $("model").value && (currentModel().engine !== "structure" || [undefined, $("formula").value].includes(r.options.formula)) && (active(r) ? r.options.similarity === $("similarity").value : r.composed && !r.warnings.some((w) => w.key === "model_failed")));
 /** Confirms the boxes: reads them with the chosen model, or goes back to the result if it is still valid. */
 const confirmBoxes = guard(async () => {
   $("confirm").disabled = true;

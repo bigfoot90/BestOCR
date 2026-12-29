@@ -7,7 +7,7 @@ const METRICS = [
   ["fidelity", pct], ["found", pct], ["kept", pct], ["layout_sim", pct], ["missing", count], ["extra", count], ["text_sim", pct], ["diffs", count], ["jev_sim", pct], ["cer", pct], ["wer", pct], ["native_f1", pct],
   ["total_s", seconds], ["page_s", seconds], ["ocr_page_s", seconds], ["descriptions_s", (v, m) => m.times?.descriptions ? seconds(m.times.descriptions) : t("na")],
   ["tok_s", (v) => v ? `${num(v)} tok/s` : t("na")], ["tokens", count], ["blocks", count], ["reused", count], ["failed", count],
-  ["fallback", count], ["words", count], ["layout_conf", pct],
+  ["words", count], ["layout_conf", pct],
 ];
 /** Same for all the compared models, or changed by the descriptions and by the boxes read before: they do not compare the models. */
 const NOT_COMPARED = ["total_s", "page_s", "descriptions_s", "blocks", "layout_conf"];

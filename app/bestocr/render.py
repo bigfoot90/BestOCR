@@ -25,7 +25,7 @@ def markdown_pages(run, images="images/"):
         out, listed = [], False
         for b in p["blocks"]:
             t = b["text"].strip()
-            if b["type"] in config.VISUAL:
+            if b["type"] in config.VISUAL or recon.unread(b):
                 out.append(f"![{label(b)}]({images}{b['id']}.png)")
             elif b["type"] == "table":
                 out.append(textfmt.table_md(b["table"]) if b.get("table") else f"![{label(b)}]({images}{b['id']}.png)")
@@ -80,7 +80,8 @@ def _md_paragraphs(paras):
 
 
 def needs_crop(b):
-    return b["type"] in config.VISUAL or (b["type"] == "table" and not b.get("table")) \
+    """What stays in the document as a picture."""
+    return b["type"] in config.VISUAL or recon.unread(b) or (b["type"] == "table" and not b.get("table")) \
         or (b["type"] == "formula" and not b["text"])
 
 

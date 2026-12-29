@@ -9,6 +9,7 @@ import logging
 import re
 import statistics
 import threading
+import time
 
 import cv2
 
@@ -90,12 +91,13 @@ def _page(lay, src, i, searching, turn=None, cut=True):
     tmp.write_bytes(data)
     tmp.replace(path)  # a new file: the results already made keep the old one
     searching()
-    lines = layout.ocr_lines(img)
+    start = time.perf_counter()
+    lines, spent = layout.ocr_lines(img), round(time.perf_counter() - start, 2)
     blocks, lay["model"], warning = layout.detect(img, opt["layout"], searching)
     if warning and warning not in lay["warnings"]:
         lay["warnings"].append(warning)
     page = {"n": i + 1, "w": img.shape[1], "h": img.shape[0], "dpi": round(p["dpi"], 2), "angle": round(p["angle"], 2), "turn": p["turn"],
-            "cut": p["cut"], "whole": not cut, "image": hashlib.md5(data).hexdigest()[:12], "native": p["native"],
+            "cut": p["cut"], "whole": not cut, "image": hashlib.md5(data).hexdigest()[:12], "native": p["native"], "lines_s": spent,
             "lines": [{"text": l["text"], "bbox": [round(v, 1) for v in l["bbox"]], "score": round(l["score"], 3)} for l in lines]}
     blocks = complete(img, blocks, lines)
     rename(blocks, page)
