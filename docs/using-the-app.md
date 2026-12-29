@@ -45,7 +45,7 @@ Choose the model that reads, the one that finds the boxes, sheet size, language 
 
 ### 2. Riquadri
 
-The server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them. If the OCR model is not there yet, it opens the settings with the button to download it.
+The server turns, trims and straightens every page and finds its boxes, with a progress bar. Each page can be corrected as soon as it is ready. **Conferma e avvia OCR**, at the top right, starts the recognition of all of them. It waits for the OCR model, if this is still [on its way](#models-to-download).
 
 ![The table is selected: its handles, and the bar to change its type or delete it](images/boxes.png)
 
@@ -84,6 +84,17 @@ Optional. Other models read the same boxes. The versions are side by side and th
 ### After a correction
 
 After a correction to the boxes, the result says that it is out of date. Confirming again reads only the boxes that changed: the others, and their descriptions, are reused. The pages you did not touch are taken as they were, with their verification, and in the others only the changed boxes are checked again. This also holds if you go back while the reading is still in progress: what was already read is kept. If you put the boxes back as they were, the previous result is valid again.
+
+## Models to download
+
+The models that read, describe, decide and compare the words are 1 to 2 GB each. Those already there are used at once; the others are marked **(da scaricare)** and are downloaded:
+
+- when you choose them;
+- when you load a document, for all those that its settings need.
+
+A bar under the title shows each download, in every step, with **Annulla** to stop it. Meanwhile the boxes are searched and can be corrected, and **Conferma e avvia OCR** turns on when the model that reads has arrived. If a download fails, the reason stays on screen with **Riprova** (try again). In the content mode the file can be loaded only when the model is there, because the reading starts at once.
+
+In **Altri modelli** a missing model has its own button. A server that [cannot download](configuration.md#where-the-models-run) has to be started with its model.
 
 ## Interface
 

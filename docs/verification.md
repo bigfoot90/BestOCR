@@ -68,7 +68,7 @@ PP-OCRv6 found all the 36 boxes altered on purpose out of 54, in Italian and Pol
 
 Both saw the same 56 pairs: 14 boxes of synthetic pages (11 texts in Italian, one in Polish, a table and a formula), each right and altered in three ways. The probability below which a box is reported is 0.4 for Jev-Vision and 0.8 for MiniCPM-OCR Jev. The second was chosen on these same pairs: at 0.5 it finds 39 of 42, still without mistakes. On a three-page document read correctly it reported none of the 60 boxes, in about 5 minutes. It is a small trial, so results on real documents may differ. The alteration it missed is an *i* turned into a *j* under the sum of a formula.
 
-The `jev` container of MiniCPM-OCR Jev starts empty and takes less than 100 MB of RAM. The model is downloaded when you ask for it with the button in the settings (1.95 GB) and is kept in the `jev` volume. The first question loads it, and at the end of the check it leaves the memory. To use the larger version of the same model, not tried here, write `http://jev:8002@openbmb/MiniCPM-OCR-Jev-gguf:Q8_0` in `SIMILARITY_MODELS`. The same container runs any other model written with its address, one at a time.
+The `jev` container of MiniCPM-OCR Jev starts empty and takes less than 100 MB of RAM. The model is downloaded when you choose it (1.95 GB) and is kept in the `jev` volume. The first question loads it, and at the end of the check it leaves the memory. To use the larger version of the same model, not tried here, write `http://jev:8002@openbmb/MiniCPM-OCR-Jev-gguf:Q8_0` in `SIMILARITY_MODELS`. The same container runs any other model written with its address, one at a time.
 
 In the API the check is `POST /api/runs/{id}/verify` with `{"similarity": "minicpm-ocr-jev"}`.
 

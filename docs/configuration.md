@@ -62,7 +62,7 @@ In `OCR_MODELS` each entry is one of these:
 
 In `SIMILARITY_MODELS` each entry is `image`, `pp-ocrv6`, `minicpm-ocr-jev`, `jev-vision`, the reference of another version of the last two, or the reference of any other decision model. `minicpm-ocr-jev` can only do this job: in the other lists it is left out.
 
-A model that has not been downloaded yet is marked in the interface, with a button to download it.
+A model that has not been downloaded yet is marked in the interface. It is [downloaded by itself](using-the-app.md#models-to-download) when it is needed.
 
 Layout models run inside the app, which downloads the chosen one by itself the first time it is used, and checks that the file is the expected one. The formula models are downloaded in the same way by the `structure` container.
 

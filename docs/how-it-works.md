@@ -71,7 +71,7 @@ The interface uses only this API. The interactive list, with every field, is at 
 | Request | Use |
 |---|---|
 | `GET /api/config` | models of each list with their state, languages, sheets |
-| `POST /api/{list}/{id}/pull` | download a model of `models`, `descriptors`, `deciders` or `similarities` |
+| `POST /api/{list}/{id}/pull` | download a model of `models`, `descriptors`, `deciders` or `similarities`. `DELETE` stops it |
 | `POST /api/documents` | load a file (`file`, `sheet`) |
 | `POST /api/documents/{id}/layout` | prepare the pages and find the boxes (`dpi`, `layout`, `language`, `sheet`). `GET` tells how far it is, and gives the boxes |
 | `PUT /api/documents/{id}/layout/pages/{n}` | boxes of a page, corrected |

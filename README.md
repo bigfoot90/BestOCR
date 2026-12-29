@@ -17,10 +17,9 @@ You need Docker Engine with the Compose plugin and the Model Runner plugin, and 
 
 ```bash
 docker compose up -d --build
-docker model pull hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF
 ```
 
-Open <http://localhost:8080> and drop a document. The other models can be downloaded from the interface. More in [Getting started](docs/getting-started.md).
+Open <http://localhost:8080> and drop a document. The models it needs are downloaded the first time, with their progress on screen. More in [Getting started](docs/getting-started.md).
 
 ## Documentation
 
