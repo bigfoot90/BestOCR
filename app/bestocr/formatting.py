@@ -16,6 +16,7 @@ from . import config, imaging, layout, recon, textfmt
 
 GLYPHS = "-•–—*·∙●○∘⚬■□▪▫◦‣▸►➢✓❖°oO"  # how OCR models write a bullet
 ORDERED = re.compile(r"(?:\d{1,3}|[a-z]|[ivxl]{1,5})[.)]|\((?:\d{1,3}|[a-z])\)|\d{1,2}(?:\.\d{1,2}){1,3}\.?")
+SHORT = re.compile(r"(?:n|nn|art|artt|c|co|lett|par|p|pp|pag|cap|sez|fig|tab|no|nr|sec|ust|poz)\.", re.I)  # words that want a number or a letter after them
 WORD = re.compile(r"(?:\$\$?[^\n]+?\$\$?|\\\([^\n]+?\\\)|\S)+")  # a formula inside the text stays in one piece
 SLANTS = np.linspace(-0.08, 0.36, 12)
 FINE = 200  # DPI: the look of the words is measured at this resolution at most. Above it a scan has more blur than detail
@@ -423,7 +424,8 @@ def _rows(img, b, dpi, serif, taken):
         d = d[:, :round((x2 - left) * fine) + 6]
         runs = _runs(d)
         # What is left of the text counts only if it looks like a bullet.
-        edge, mark = (min(x1, b["bbox"][0]) - left) * fine - 2, None
+        # The box of a text that goes around a picture has the picture inside: there only the line tells where the text begins.
+        edge, mark = ((x1 if free > b["bbox"][0] else min(x1, b["bbox"][0])) - left) * fine - 2, None
         faint = _runs(d, 0.2) if b["type"] == "text" else []  # hollow bullets are light
         start = next((k for k, v in enumerate(faint) if v[1] > edge), len(faint))
         for k in dict.fromkeys((max(0, start - 1), start)):
@@ -512,8 +514,17 @@ def _marker(row, words):
     return None, words
 
 
-def _paragraphs(b, rows, col, em, serif, k):
-    """Splits the rows into paragraphs, with alignment and indents. Positions in pixels."""
+def _edges(found, columns):
+    """Left and right side of the text of each column {column: (left, right)}: boxes are wider than their text, and a stamp or a number can stick out."""
+    out = {}
+    for col in {columns[b["id"]] for b, _ in found}:
+        long = [r for b, rows in found if b["type"] == "text" and columns[b["id"]] == col for r in rows if r["x2"] - r["x1"] > 0.6 * (col[1] - col[0])]
+        out[col] = (min(r["x1"] for r in long), max(r["x2"] for r in long)) if len(long) > 2 else col
+    return out
+
+
+def _paragraphs(b, rows, col, box, em, serif):
+    """Splits the rows into paragraphs. Sides of the column in pixels, col: of its text, box: of its boxes."""
     cx1, cx2 = col
     items = []
     for r in rows:
@@ -524,21 +535,30 @@ def _paragraphs(b, rows, col, em, serif, k):
     free = [r for r in items if not r["marker"]]
     align, listed = "left", len(free) < len(items)
     if not listed:
-        align = _alignment(items, col, em)
+        align = next((a for a in (_alignment(items, col, em), _alignment(items, box, em)) if a != "left"), "left")
     rights = [r["x2"] for r in items]
     edge = max(rights)
     narrow = len(items) > 2 and sum(edge - x < 0.08 * (edge - items[0]["x1"]) for x in rights[:-1]) * 2 >= len(items) - 1
     limit = edge if narrow and align == "left" and not listed else max(cx2, edge)
+    for r in items:  # where the text goes around a picture its rows are shorter
+        mine = [s["x2"] for s in items if s["beside"] == r["beside"]]
+        r["limit"] = limit if r["beside"] is None else max(mine) if len(mine) > 1 else r["beside"]
     pitch = statistics.median(z["y1"] - a["y1"] for a, z in zip(items, items[1:])) if len(items) > 1 else 0
-    space = recon.text_width(" ", em, serif)
+    space, slim = recon.text_width(" ", em, serif), edge < limit - 1.5 * em
     out = []
     for prev, r in zip([None, *items], items):
+        wants = bool(prev and SHORT.fullmatch(prev["words"][-1]["t"]))
+        ended = bool(prev) and prev["words"][-1]["t"][-1] in ".:;!?" and not wants
+        if prev and not ended and r["marker"] and not r["mark"] and ORDERED.fullmatch(r["marker"]) and prev["limit"] - prev["x2"] < 2 * em:
+            r.update(marker=None, words=r["all"], x1=r["mx"])  # "art. 5, n." and "1) of the law" on the next row
         new = prev is None or bool(r["marker"])
         if not new:
             p, first = out[-1], r["words"][0]
-            room = limit - prev["x2"] if align == "left" else cx2 - cx1 - (prev["x2"] - prev["x1"])
+            room = prev["limit"] - prev["x2"] if align == "left" else cx2 - cx1 - (prev["x2"] - prev["x1"])
+            # In a box narrower than the others a sentence that goes on after a long row is not a new paragraph.
+            goes_on = align == "left" and prev["x2"] - prev["x1"] > 10 * em and not ended and (wants or slim and first["t"][0].islower())
             new = r["y1"] - prev["y1"] > 1.4 * pitch or r["size"] != prev["size"] \
-                or space + first["x2"] - first["x1"] + 0.3 * em <= room \
+                or space + first["x2"] - first["x1"] + 0.3 * em <= room and not goes_on \
                 or align == "left" and not p["marker"] and r["x1"] > min(q["x1"] for q in p["rows"]) + 0.8 * em
             if not new and p["marker"] and r["x1"] < p["mx"] + 0.3 * em:
                 if p["rows"][0]["mark"] or len(p["rows"]) > 1:
@@ -547,30 +567,59 @@ def _paragraphs(b, rows, col, em, serif, k):
                     p["marker"], p["rows"][0] = None, {**prev, "words": prev["all"], "x1": prev["mx"]}
         if new:
             own = max(5.0, round(r["size"] * 2) / 2)
-            out.append({"rows": [], **({"size": own} if own != b["style"]["size"] else {}), "marker": r["marker"], "mark_style": r["mark_style"], "mx": r["mx"], "before": max(0, r["y1"] - prev["y1"] - pitch) if prev else 0})
+            out.append({"rows": [], "align": align, "limit": limit, "em": em, "space": space / em, "pitch": pitch, **({"size": own} if own != b["style"]["size"] else {}), "marker": r["marker"], "mark_style": r["mark_style"], "mx": r["mx"], "before": max(0, r["y1"] - prev["y1"] - pitch) if prev else 0})
         out[-1]["rows"].append(r)
-    for p in out:
-        rs = p.pop("rows")
-        lefts = [r["x1"] for r in rs]
-        x = min(lefts[1:]) if len(rs) > 1 and not p["marker"] else lefts[0]
-        a = align
-        if len(rs) > 1 and align == "left":
-            full = [r["x2"] for r in rs[:-1]]
-            if limit - min(full) < 0.35 * em and (len(rs) > 2 or _stretched(rs[:-1], space, em)):
-                a = "justify"
-        p.update(align=a, x=x, first=lefts[0] - x if abs(lefts[0] - x) > 0.5 * em and a in ("left", "justify") else 0,
-                 pad=max(0, cx2 - limit) if a in ("left", "justify") and len(rs) > 2 else 0, runs=_join(rs))
-        if a in ("center", "right"):
-            p["x"] = cx1
-        if p["before"] < 0.3 * pitch:
-            p["before"] = 0
     return out
 
 
-def _stretched(rows, space, em):
-    """True if the spaces are wider than the natural ones, as in justified text."""
-    gaps = [z["x1"] - a["x2"] for r in rows for a, z in zip(r["words"], r["words"][1:])]
-    return bool(gaps) and statistics.median(gaps) > 1.2 * space + 0.1 * em  # the letters have some room at their sides
+def _place(p, col):
+    """Indents of a paragraph in the column, and its text."""
+    rows, a, limit, pitch = p.pop("rows"), p["align"], p.pop("limit"), p.pop("pitch")
+    del p["space"]
+    lefts, em = [r["x1"] for r in rows], p.pop("em")
+    x = min(lefts[1:]) if len(rows) > 1 and not p["marker"] else lefts[0]
+    p.update(x=x, first=0, pad=0, runs=_join(rows))
+    if a in ("left", "justify"):
+        p["first"] = lefts[0] - x if abs(lefts[0] - x) > 0.5 * em else 0
+        if a == "justify":
+            limit = max(r["x2"] for r in rows[:-1])
+        p["pad"] = max(0, col[1] - limit) if a == "justify" or len(rows) > 2 else 0
+    else:
+        p["x"] = col[0]
+    if p["before"] < 0.3 * pitch:
+        p["before"] = 0
+
+
+def _wide(p):
+    """How much wider than the natural ones are the spaces of a paragraph, without its last row, as a part of the size."""
+    gaps = lambda rows: [(z["x1"] - a["x2"]) / p["em"] for r in rows for a, z in zip(r["words"], r["words"][1:])]
+    full, last = gaps(p["rows"][:-1]), gaps(p["rows"][-1:])
+    return statistics.mean(full) - (statistics.mean(last) if len(last) > 2 else p["space"] + 0.05) if full else 0  # letters have some room at their sides
+
+
+def _justify(paras):
+    """Finds the justified paragraphs of a column. Their rows, but the last, all end at the same place, which in a bent sheet changes along the page.
+
+    One or two rows can get there by chance: it needs wider spaces too, or a page where the other paragraphs are justified. The page can also have
+    narrower texts, beside the pictures: a row is compared only with those that end where it does."""
+    paras, sure, ragged, short = [p for p in paras if p["align"] == "left" and len(p["rows"]) > 1], [], 0, []
+    for p in paras:
+        ends = [r["x2"] for r in p["rows"][:-1]]
+        out = sum(abs(x - statistics.median(ends[max(0, i - 2):i + 3])) > 0.2 * p["em"] for i, x in enumerate(ends))
+        if len(ends) > 1 and out > len(ends) // 5:
+            ragged += 1
+        elif len(ends) > 2 or len(ends) == 2 and _wide(p) > 0.04:
+            p["align"] = "justify"
+            sure += [r for r in p["rows"][:-1] if r["beside"] is None]
+        else:
+            short.append(p)
+    usual = sum(p["align"] == "justify" and p["rows"][0]["beside"] is None for p in paras) > 2 * ragged
+    for p in short:
+        r = p["rows"][-2]
+        same = lambda x: abs(r["x2"] - x) < 0.35 * p["em"]
+        near = r["beside"] is None and sum(same(s["x2"]) for s in sorted(sure, key=lambda s: abs(s["y1"] - r["y1"]))[:12]) > 1
+        if near and usual or (near or same(r["limit"])) and _wide(p) > 0.06:
+            p["align"] = "justify"
 
 
 def _alignment(rows, col, em):
@@ -698,6 +747,7 @@ def format_page(img, page, serif, columns):
     """Adds b["paras"] to the blocks with text and corrects size and text. columns: {block id: (left, right)}."""
     dpi, found = page["dpi"], []
     taken = [b["bbox"] for b in page["blocks"]]
+    figures = [b["bbox"] for b in page["blocks"] if b["type"] in config.DESCRIBED]
     for b in page["blocks"]:
         if b["type"] in config.DESCRIBED or not b.get("lines") or not b["text"].strip():
             continue
@@ -705,10 +755,13 @@ def format_page(img, page, serif, columns):
         if rows and _size(rows, dpi, serif):
             _sizes(rows, dpi, serif)
             for r in rows:
+                h = r["y2"] - r["y1"]  # a picture has some blank space around it
+                r["beside"] = min((x1 for x1, y1, _, y2 in figures if y1 - h < r["y2"] and y2 + h > r["y1"] and x1 > r["x2"] - h / 2), default=None)
                 for w in r["words"]:
                     w["size"] = r["size"]
                 _look(r["words"], serif, min(dpi, FINE))
             found.append((b, rows))
+    edges = _edges(found, columns)
     page_ = _weights([r for _, rows in found for r in rows], serif)
     for b, rows in found:
         for r in rows:
@@ -720,7 +773,12 @@ def format_page(img, page, serif, columns):
         b["style"]["size"] = max(5.0, round(size * 2) / 2)
         b["style"]["lines"] = len(rows)
         b["style"]["bold"] = False  # from here on each run says it
-        b["paras"] = _paragraphs(b, rows, columns[b["id"]], size * dpi / 72, serif, 72 / dpi)
+        b["paras"] = _paragraphs(b, rows, edges[columns[b["id"]]], columns[b["id"]], size * dpi / 72, serif)
+    for col in edges:
+        _justify([p for b, _ in found if columns[b["id"]] == col for p in b["paras"]])
+    for b, _ in found:
+        for p in b["paras"]:
+            _place(p, columns[b["id"]])
     sizes = [b["style"]["size"] for b, _ in found if b["type"] == "text"]
     number_lists(page["blocks"], (statistics.median(sizes) if sizes else 11) * dpi / 72)
     for b, _ in found:

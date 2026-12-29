@@ -2223,23 +2223,27 @@ def test_every_message_has_a_text():
 
 # ---- Formatting: bold, italic, alignment and lists ----
 
-def _sheet(rows, serif, size=11, dpi=150, worn=False, uneven=0):
+def _sheet(rows, serif, size=11, dpi=150, worn=False, uneven=0, justified=False, beyond=0, picture=None):
     """Page set in type, and its lines as the classic OCR gives them. Row: (x or "c"/"r", [(text, style)], mark, new block, size).
 
     worn: as scanned from a photocopy, with thick and blurred strokes and only four shades of grey. uneven: how much the strokes of a worn
-    page change from an area to another, some letters wide."""
+    page change from an area to another, some letters wide. justified: every row that goes on in the next one reaches the right side.
+    beyond: how much something else sticks out of the text, on the right. picture: its box, that rows beside it do not cross."""
     from PIL import Image, ImageDraw
     finer = 3 if worn and dpi < 300 else 1  # the shades are those of the scan, before the page is reduced
     dpi *= finer
     W, margin, y = round(8.27 * dpi), round(dpi * 2 / 3), 100
     im, blocks = Image.new("L", (W, round(11.69 * dpi)), 255), []
     draw = ImageDraw.Draw(im)
-    for x, parts, mark, new, *own in rows:
+    for n, (x, parts, mark, new, *own) in enumerate(rows):
         px = round((own or [size])[0] * dpi / 72)
         font = lambda s: recon.font(serif, "b" in s, px, "i" in s)
         width = sum(font(s).getlength(t) for t, s in parts)
         x = {"c": (W - width) / 2, "r": W - margin - width}.get(x) or x * dpi / 150
-        start = x
+        start, gap = x, 0
+        if justified and n + 1 < len(rows) and not rows[n + 1][3]:
+            side = picture[0] * dpi / 150 - 20 if picture and y < picture[3] * dpi / 150 else W - margin
+            gap = (side - x - width) / sum(t.count(" ") for t, _ in parts)
         if mark == "square":
             draw.rectangle((x - 22, y + 10, x - 16, y + 16), 0)
         elif mark.endswith(")"):  # a number set apart, that nothing has read
@@ -2247,11 +2251,13 @@ def _sheet(rows, serif, size=11, dpi=150, worn=False, uneven=0):
         elif mark:
             draw.ellipse((x - 22, y + 9, x - 15, y + 16), 0 if mark == "disc" else 255, 0)
         for t, s in parts:
-            draw.text((x, y), t, 0, font(s))
+            for piece in re.findall(r"\S+ *| +", t) if gap else [t]:
+                draw.text((x, y), piece, 0, font(s))
+                x += (font(s).getlength(piece) + gap * piece.count(" ")) if gap else 0
             if "u" in s:
                 base = y + font(s).getmetrics()[0] + round(0.1 * px)
                 draw.rectangle((x, base, x + font(s).getlength(t), base + max(1, round(0.05 * px)) - 1), 0)
-            x += font(s).getlength(t)
+            x += 0 if gap else font(s).getlength(t)
         line = {"text": "".join(t for t, _ in parts), "bbox": [start - 2, y - 1, x + 2, y + px + 5], "score": 0.99}
         if new:
             blocks.append(B(f"p1b{len(blocks) + 1}", "text", line["bbox"][:], line["text"], lines=[line]))
@@ -2277,9 +2283,9 @@ def _sheet(rows, serif, size=11, dpi=150, worn=False, uneven=0):
             box["bbox"] = [v / finer for v in box["bbox"]]
     else:
         img = np.clip(cv2.GaussianBlur(img, (3, 3), 0.7) * 0.95 + rng.normal(4, 3, img.shape), 0, 255).astype("uint8")
-    page = {"n": 1, "w": W, "h": len(img), "dpi": dpi, "blocks": blocks}
+    page = {"n": 1, "w": W, "h": len(img), "dpi": dpi, "blocks": blocks + ([B("p1b99", "image", list(picture))] if picture else [])}
     img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    formatting.format_page(img, page, serif, {b["id"]: (margin, W - margin) for b in blocks})
+    formatting.format_page(img, page, serif, {b["id"]: (margin, W - margin + beyond) for b in blocks})
     return img, page
 
 
@@ -2316,6 +2322,61 @@ def test_bold_italic_and_alignment(serif):
     assert styled == {"esclusi dal prestito": "b", "porta centrale": "i", "richiesta scritta": "bi"}
     assert [q["align"] for q in center] == ["center"] * 2 and center[1]["runs"][1] == ["rispetto", "b"]
     assert [q["align"] for q in right] == ["right"] * 2 and right[1]["runs"] == [["Paolo Ferri Bianchi", "i"]]
+
+
+def _notice(serif):
+    """Paragraphs of 2, 3, 5 and 2 rows, the second and the third with a number, and a title in the middle."""
+    words = ("la persona interessata può chiedere copia dei documenti depositati presso la segreteria nelle ore di apertura, con un appuntamento preso "
+             "per tempo, e farsi assistere da un consulente di fiducia che nomina per iscritto prima della visita ").split() * 6
+    rows = []
+    for many, first in ((2, ""), (3, "1) "), (5, "2) "), (2, "")):
+        for i in range(many):
+            line = first if i == 0 else ""
+            while recon.text_width(line + words[0], 11, serif) < (230 if i == many - 1 else 480):
+                line += words.pop(0) + " "
+            rows.append((100, [(line.strip(), "")], "", i == 0))
+    return rows[:5] + [("c", [("Il responsabile informa", "")], "", True)] + rows[5:]
+
+
+@pytest.mark.parametrize("beyond", [0, 12, 60])
+@pytest.mark.parametrize("serif", [True, False])
+def test_justified_text(serif, beyond):
+    """Whatever the number of rows, with a number or without, and when a wider box or a stamp sticks out on the right."""
+    for justified in (True, False):
+        _, page = _sheet(_notice(serif), serif, justified=justified, beyond=beyond, worn=True)
+        usual = "justify" if justified else "left"
+        assert [[q["align"] for q in b["paras"]] for b in page["blocks"]] == [[usual], [usual], ["center"], [usual], [usual]]
+
+
+@pytest.mark.parametrize("justified", [True, False])
+def test_text_around_a_picture_is_one_paragraph(justified):
+    words, rows = [w for r in _notice(True) for w in r[1][0][0].split() if ")" not in w] * 2, []
+    for i in range(9):
+        line = ""
+        while recon.text_width(line + words[0], 11, True) < (250 if i < 5 else 480 if i < 8 else 200):
+            line += words.pop(0) + " "
+        rows.append((100, [(line.strip(), "")], "", i == 0))
+    _, page = _sheet(rows, True, justified=justified, picture=(660, 20, 1140, 172), worn=True)
+    assert [q["align"] for q in page["blocks"][0]["paras"]] == ["justify" if justified else "left"]
+
+
+def test_a_sentence_that_goes_on_is_not_a_new_paragraph():
+    """In a box narrower than the others, and with a number at the start of a row."""
+    wide = _notice(True)[2:5]
+    narrow = [(100, [("La domanda va consegnata alla segreteria entro", "")], "", True), (100, [("la fine del mese, con gli allegati.", "")], "", False)]
+    broken = [*wide[:1], (100, [("prima della visita, con la domanda e gli allegati,", "")], "", False), (100, [("assistita da:", "")], "", False)]
+    number = [(100, [("Le spese restano a carico di chi presenta la domanda, come è già stabilito dalle norme dell'art. 12, co. 2, n.", "")], "", True),
+              (100, [("1) del regolamento comunale, e vanno pagate prima della visita.", "")], "", False)]
+    _, page = _sheet(wide + narrow + number + broken, True, worn=True)
+    assert [[q["marker"] for q in b["paras"]] for b in page["blocks"]] == [[None]] * 3 + [[None, None]]  # the last box is as wide as the others
+
+
+def test_justified_text_of_a_bent_sheet():
+    """The right side moves by one letter from the first row to the last."""
+    rows = [{"x1": 100, "x2": 1100 + 25 * i / 11, "y1": 40 * i, "beside": None, "words": [{"x1": 100, "x2": 300}, {"x1": 310, "x2": 1100}]} for i in range(12)]
+    p = {"rows": rows + [{**rows[0], "x2": 500, "y1": 480}], "align": "left", "limit": 1130, "em": 22, "space": 0.25}
+    formatting._justify([p])
+    assert p["align"] == "justify"
 
 
 @pytest.mark.parametrize("serif", [True, False])
@@ -2389,7 +2450,7 @@ def test_a_page_mostly_in_bold(worn, dpi):
     """The usual weight of the page is the bold one: it must not be taken for the regular one."""
     _, page = _sheet(NOTICE, True, dpi=dpi, worn=worn)
     assert _styles(page) == {"": "Visti gli atti della pratica in epigrafe, nei confronti di: assistito da:".split(),
-                             "b": [w for r in NOTICE for t, s in r[1] if s for w in t.split() if w != "1)"]}
+                             "b": [w for r in NOTICE for t, s in r[1] if s for w in t.split()]}
 
 
 @pytest.mark.parametrize("dpi", [150, 400])
